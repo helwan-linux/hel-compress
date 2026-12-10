@@ -1,30 +1,88 @@
-CC = gcc
-CFLAGS = -Wall -O2 -Iinclude `pkg-config --cflags gtk+-3.0`
-LDFLAGS = -lz -lbz2 -lzstd -lssl -lcrypto -larchive
-GTK_LIBS = `pkg-config --libs gtk+-3.0`
+# Helwan Compress - build system
+PREFIX  ?= /usr/local
+DESTDIR ?=
+BINDIR  ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share
 
-# CLI Objects (بدون gui.o)
-CLI_SRC = src/main.c src/compressor.c src/lang_manager.c src/utils.c
-CLI_OBJ = $(CLI_SRC:.c=.o)
+CC      ?= gcc
+CFLAGS  ?= -O2 -g
+WARN    := -Wall -Wextra -Wformat=2 -Wshadow -Wno-unused-parameter -Wno-format-nonliteral
+override CFLAGS += -std=gnu11 -D_FILE_OFFSET_BITS=64 -fstack-protector-strong -D_FORTIFY_SOURCE=2 $(WARN) -Iinclude
+LDFLAGS ?=
 
-# GUI Objects (مع gui.c)
-GUI_SRC = src/gui.c src/compressor.c src/lang_manager.c src/utils.c
-GUI_OBJ = $(GUI_SRC:.c=.o)
+PKGS_CORE := libzstd liblzma libsodium libarchive zlib
+CORE_CFLAGS := $(shell pkg-config --cflags $(PKGS_CORE))
+CORE_LIBS   := $(shell pkg-config --libs $(PKGS_CORE)) -lbz2 -lpthread
 
-all: hel-compress hel-gui
+HAVE_GTK := $(shell pkg-config --exists gtk+-3.0 && echo yes)
+GTK_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 2>/dev/null)
+GTK_LIBS   := $(shell pkg-config --libs gtk+-3.0 2>/dev/null)
 
-# بناء أداة سطر الأوامر
-hel-compress: $(CLI_OBJ)
-	$(CC) $(CLI_OBJ) -o $@ $(LDFLAGS)
+BUILD := build
+LIB_SRC := util codec format fsx pipeline create extract foreign
+LIB_OBJ := $(LIB_SRC:%=$(BUILD)/%.o)
+CLI_OBJ := $(BUILD)/main.o $(BUILD)/lang_manager.o $(BUILD)/utils.o $(BUILD)/i18n.o
+GUI_OBJ := $(BUILD)/gui.o $(BUILD)/i18n.o $(BUILD)/utils.o
 
-# بناء الواجهة الرسومية
-hel-gui: $(GUI_OBJ)
-	$(CC) $(GUI_OBJ) -o $@ $(LDFLAGS) $(GTK_LIBS)
+TARGETS := $(BUILD)/hel-compress
+ifeq ($(HAVE_GTK),yes)
+TARGETS += $(BUILD)/hel-gui
+endif
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+all: $(TARGETS)
+	@if [ "$(HAVE_GTK)" != yes ]; then echo "note: GTK3 not found, GUI not built (CLI only)"; fi
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(BUILD)/%.o: src/%.c src/internal.h include/helc.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CORE_CFLAGS) -c $< -o $@
+
+$(BUILD)/gui.o: src/gui.c include/helc.h src/i18n.h | $(BUILD)
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) -c $< -o $@
+
+$(BUILD)/libhelc.a: $(LIB_OBJ)
+	ar rcs $@ $^
+
+$(BUILD)/hel-compress: $(CLI_OBJ) $(BUILD)/libhelc.a
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(CLI_OBJ) $(BUILD)/libhelc.a $(CORE_LIBS)
+
+$(BUILD)/hel-gui: $(GUI_OBJ) $(BUILD)/libhelc.a
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(GUI_OBJ) $(BUILD)/libhelc.a $(CORE_LIBS) $(GTK_LIBS)
+
+$(BUILD)/test_main: tests/test_main.c $(BUILD)/libhelc.a src/internal.h
+	$(CC) $(CFLAGS) $(CORE_CFLAGS) -Isrc -o $@ tests/test_main.c $(BUILD)/libhelc.a $(CORE_LIBS)
+
+test: $(BUILD)/test_main $(BUILD)/hel-compress
+	$(BUILD)/test_main
+	sh tests/cli_test.sh $(BUILD)/hel-compress
+
+# sanitizer builds: make sanitize SAN=address,undefined  (or SAN=thread)
+SAN ?= address,undefined
+sanitize:
+	$(MAKE) BUILD=build-san CFLAGS="-O1 -g -fsanitize=$(SAN) -fno-omit-frame-pointer" LDFLAGS="-fsanitize=$(SAN)" build-san/test_main
+	build-san/test_main
+
+
+install: all
+	install -Dm755 $(BUILD)/hel-compress $(DESTDIR)$(BINDIR)/hel-compress
+	if [ -f $(BUILD)/hel-gui ]; then \
+	  install -Dm755 $(BUILD)/hel-gui $(DESTDIR)$(BINDIR)/hel-gui; \
+	  install -Dm644 hel-compress.desktop $(DESTDIR)$(DATADIR)/applications/hel-compress.desktop; \
+	  install -Dm644 hel-compress.xml $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml; \
+	  install -Dm644 icons/hel-compress.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/hel-compress.png; \
+	fi
+	install -Dm644 include/helc.h $(DESTDIR)$(PREFIX)/include/helc.h
+	install -Dm644 docs/FORMAT.md $(DESTDIR)$(DATADIR)/doc/hel-compress/FORMAT.md
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/hel-compress $(DESTDIR)$(BINDIR)/hel-gui \
+	      $(DESTDIR)$(DATADIR)/applications/hel-compress.desktop \
+	      $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml \
+	      $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/hel-compress.png \
+	      $(DESTDIR)$(PREFIX)/include/helc.h
 
 clean:
-	rm -f src/*.o hel-compress hel-gui
+	rm -rf build build-san
 
-.PHONY: all clean
+.PHONY: all test sanitize install uninstall clean

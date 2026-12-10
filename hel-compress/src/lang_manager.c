@@ -1,27 +1,40 @@
 #include "lang_manager.h"
+
 #include <string.h>
+#include <strings.h>
 
-int is_compress_command(const char *cmd) {
-    return (!strcmp(cmd, "compress") ||
-            !strcmp(cmd, "ضغط") ||
-            !strcmp(cmd, "comprimir") ||
-            !strcmp(cmd, "压缩") ||
-            !strcmp(cmd, "compresser") ||
-            !strcmp(cmd, "komprimieren"));
-}
+static const struct { const char *word; command_t cmd; } words[] = {
+    /* compress */
+    { "compress", CMD_COMPRESS }, { "c", CMD_COMPRESS }, { "create", CMD_COMPRESS },
+    { "ضغط", CMD_COMPRESS }, { "اضغط", CMD_COMPRESS },
+    { "comprimir", CMD_COMPRESS }, { "压缩", CMD_COMPRESS }, { "壓縮", CMD_COMPRESS },
+    { "compresser", CMD_COMPRESS }, { "komprimieren", CMD_COMPRESS },
+    { "--compress", CMD_COMPRESS }, { "--compress-dir", CMD_COMPRESS },
+    /* extract */
+    { "extract", CMD_EXTRACT }, { "x", CMD_EXTRACT }, { "decompress", CMD_EXTRACT }, { "unpack", CMD_EXTRACT },
+    { "فك", CMD_EXTRACT }, { "استخراج", CMD_EXTRACT }, { "افتح", CMD_EXTRACT },
+    { "descomprimir", CMD_EXTRACT }, { "extraer", CMD_EXTRACT },
+    { "解压", CMD_EXTRACT }, { "解壓", CMD_EXTRACT }, { "提取", CMD_EXTRACT },
+    { "decompresser", CMD_EXTRACT }, { "extraire", CMD_EXTRACT },
+    { "entpacken", CMD_EXTRACT }, { "extrahieren", CMD_EXTRACT },
+    { "--extract", CMD_EXTRACT }, { "--decompress", CMD_EXTRACT },
+    /* list */
+    { "list", CMD_LIST }, { "l", CMD_LIST }, { "ls", CMD_LIST },
+    { "عرض", CMD_LIST }, { "قائمة", CMD_LIST },
+    { "listar", CMD_LIST }, { "列表", CMD_LIST }, { "lister", CMD_LIST }, { "auflisten", CMD_LIST },
+    { "--list", CMD_LIST },
+    /* test */
+    { "test", CMD_TEST }, { "t", CMD_TEST }, { "verify", CMD_TEST },
+    { "اختبار", CMD_TEST }, { "فحص", CMD_TEST },
+    { "probar", CMD_TEST }, { "测试", CMD_TEST }, { "測試", CMD_TEST }, { "tester", CMD_TEST }, { "testen", CMD_TEST },
+    /* meta */
+    { "help", CMD_HELP }, { "-h", CMD_HELP }, { "--help", CMD_HELP }, { "مساعدة", CMD_HELP },
+    { "version", CMD_VERSION }, { "-V", CMD_VERSION }, { "--version", CMD_VERSION },
+};
 
-int is_decompress_command(const char *cmd) {
-    return (!strcmp(cmd, "decompress") ||
-            !strcmp(cmd, "فك") ||
-            !strcmp(cmd, "descomprimir") ||
-            !strcmp(cmd, "解压") ||
-            !strcmp(cmd, "decompresser") ||
-            !strcmp(cmd, "entpacken"));
-}
-
-CompressionAlgo detect_algo(const char *cmd) {
-    if (!strcmp(cmd, "--algo=gzip")) return ALGO_GZIP;
-    if (!strcmp(cmd, "--algo=bzip2")) return ALGO_BZIP2;
-    if (!strcmp(cmd, "--algo=zstd")) return ALGO_ZSTD;
-    return ALGO_ZLIB;
+command_t lm_command(const char *word)
+{
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++)
+        if (!strcasecmp(word, words[i].word)) return words[i].cmd;
+    return CMD_NONE;
 }

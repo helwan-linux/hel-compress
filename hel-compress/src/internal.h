@@ -1,0 +1,196 @@
+/* internal.h - private declarations shared by libhelc modules. Not installed. */
+#ifndef HELC_INTERNAL_H
+#define HELC_INTERNAL_H
+
+#define _GNU_SOURCE
+#include "helc.h"
+
+#include <pthread.h>
+#include <sodium.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+#include <time.h>
+
+/* ------------------------------------------------------------------ */
+/* Format constants (see docs/FORMAT.md)                               */
+/* ------------------------------------------------------------------ */
+#define HELC_MAGIC        "\x89HELC\r\n\x1a\n"
+#define HELC_MAGIC_LEN    8
+#define HELC_FORMAT_VER   1
+#define HELC_HDR_SIZE     68
+#define HELC_FLAG_ENCRYPTED 0x0001u
+
+#define HELC_DEFAULT_CHUNK  (4u * 1024 * 1024)
+#define HELC_MIN_CHUNK      4096u
+#define HELC_MAX_CHUNK      (256u * 1024 * 1024)
+#define HELC_MAX_PATH       4096          /* longest path we create          */
+#define HELC_MAX_PATH_READ  65535         /* longest path we accept on read  */
+#define HELC_META_SLACK     (2u * 65536 + 256)
+
+enum { FT_META = 1, FT_DATA = 2, FT_END = 3 };
+#define META_FIXED_SIZE 34                 /* fixed part of a META record */
+#define DATA_HDR_SIZE 10                  /* type + method + rawlen + crc    */
+
+/* ------------------------------------------------------------------ */
+/* Little-endian helpers                                               */
+/* ------------------------------------------------------------------ */
+static inline void put_u16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+static inline void put_u32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static inline void put_u64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static inline uint16_t get_u16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static inline uint32_t get_u32(const uint8_t *p) { uint32_t v = 0; for (int i = 3; i >= 0; i--) v = (v << 8) | p[i]; return v; }
+static inline uint64_t get_u64(const uint8_t *p) { uint64_t v = 0; for (int i = 7; i >= 0; i--) v = (v << 8) | p[i]; return v; }
+
+/* ------------------------------------------------------------------ */
+/* Growable buffer + error detail helpers (util.c)                     */
+/* ------------------------------------------------------------------ */
+typedef struct { uint8_t *p; size_t len, cap; } hbuf;
+
+int  hbuf_reserve(hbuf *b, size_t n);     /* 0 ok, -1 nomem; keeps contents */
+void hbuf_free(hbuf *b);
+
+helc_status fail(helc_options *o, helc_status s, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+helc_status fail_errno(helc_options *o, helc_status s, const char *what, const char *path);
+
+/* 1 if the relative archive path is safe to extract (no "..", not absolute, no NUL). */
+int  helc_path_is_safe(const char *path, size_t len);
+int  helc_has_compressed_ext(const char *path);
+int  helc_default_threads(void);
+uint64_t helc_now_ms(void);
+
+/* ------------------------------------------------------------------ */
+/* Codecs (codec.c)                                                    */
+/* ------------------------------------------------------------------ */
+typedef struct codec_tls codec_tls;
+codec_tls *codec_tls_new(void);
+void       codec_tls_free(codec_tls *t);
+size_t     codec_bound(size_t chunk);
+int        codec_default_level(int method);
+int        codec_clamp_level(int method, int level);
+int        codec_compress(codec_tls *t, int method, int level, uint32_t chunk,
+                          const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *outlen);
+int        codec_decompress(codec_tls *t, int method, const uint8_t *in, size_t n,
+                            uint8_t *out, size_t expected);
+
+/* ------------------------------------------------------------------ */
+/* Container format: header, crypto, frames (format.c)                 */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    uint16_t version, flags;
+    uint32_t chunk_size, kdf_ops, kdf_mem_kib;
+    uint8_t  salt[16];
+    uint8_t  ss[crypto_secretstream_xchacha20poly1305_HEADERBYTES];
+} hdr_t;
+
+void        hdr_encode(const hdr_t *h, uint8_t out[HELC_HDR_SIZE]);
+helc_status hdr_decode(const uint8_t in[HELC_HDR_SIZE], hdr_t *h);
+
+typedef struct {
+    int enabled;
+    int first;
+    unsigned char key[crypto_secretstream_xchacha20poly1305_KEYBYTES];
+    crypto_secretstream_xchacha20poly1305_state st;
+    uint8_t hdr_ad[HELC_HDR_SIZE];
+} crypt_t;
+
+helc_status crypt_setup_encrypt(crypt_t *c, const char *pw, helc_kdf kdf, hdr_t *h);
+helc_status crypt_setup_decrypt(crypt_t *c, const char *pw, const hdr_t *h);
+void        crypt_wipe(crypt_t *c);
+
+helc_status frame_write(FILE *f, crypt_t *c, hbuf *scratch,
+                        const uint8_t *body, size_t n, int final);
+/* skip_data: for unencrypted archives, seek over DATA frames (body->len = 0). */
+helc_status frame_read(FILE *f, crypt_t *c, size_t max_body, hbuf *body,
+                       hbuf *scratch, int skip_data, int *is_final);
+
+/* Reader: open + validate header + set up decryption. */
+typedef struct {
+    FILE    *f;
+    hdr_t    hdr;
+    crypt_t  cr;
+    hbuf     scratch;
+    uint64_t file_size;
+    size_t   max_body;
+} rd_t;
+
+helc_status rd_open(rd_t *r, const char *path, const char *password, helc_options *o);
+void        rd_close(rd_t *r);
+/* Reads next frame. On success *final is 1 if this was the END frame, in which
+ * case trailing bytes are rejected. */
+helc_status rd_next(rd_t *r, hbuf *body, int skip_data, int *final);
+
+/* META frame (de)serialisation */
+typedef struct {
+    int         kind;
+    uint32_t    mode;
+    int64_t     mtime_sec;
+    uint32_t    mtime_nsec;
+    uint64_t    size;
+    const char *path;     /* NUL-terminated copy lives inside the frame buffer */
+    uint32_t    path_len;
+    const char *link;
+    uint32_t    link_len;
+} meta_t;
+
+helc_status meta_encode(hbuf *out, const meta_t *m);
+helc_status meta_decode(hbuf *body, meta_t *m);  /* NUL-terminates strings in place */
+
+/* ------------------------------------------------------------------ */
+/* Ordered parallel pipeline (pipeline.c)                              */
+/* ------------------------------------------------------------------ */
+typedef struct plslot {
+    int      state;
+    uint64_t seq;
+    int      type;           /* FT_* */
+    hbuf     in, out;        /* work buffers owned by the slot            */
+    hbuf     name;           /* entry name for progress display           */
+    uint64_t raw;            /* uncompressed bytes this slot represents   */
+    int      force_store;
+    int      aux;            /* free for the user (e.g. entry kind)       */
+} plslot;
+
+typedef struct pipeline pipeline;
+typedef void (*pl_work_fn)(void *ctx, plslot *s, int tid);
+typedef helc_status (*pl_sink_fn)(void *ctx, plslot *s);
+
+pipeline   *pl_new(int nworkers, pl_work_fn work, pl_sink_fn sink, void *ctx);
+plslot     *pl_acquire(pipeline *p);              /* NULL once the pipeline failed */
+void        pl_submit(pipeline *p, plslot *s);
+void        pl_fail(pipeline *p, helc_status st);
+helc_status pl_error(pipeline *p);
+helc_status pl_finish(pipeline *p);               /* drains, joins, frees */
+
+/* ------------------------------------------------------------------ */
+/* Safe filesystem writer (fsx.c)                                      */
+/* ------------------------------------------------------------------ */
+typedef struct fsx fsx;
+fsx *fsx_open(const char *dir, int overwrite, int *err);
+void fsx_close(fsx *x);
+/* All functions below return 0 on success, -1 on error (errno set).
+ * fsx_create and fsx_symlink return 1 when skipped because the target exists. */
+int  fsx_mkdir(fsx *x, const char *rel);
+int  fsx_create(fsx *x, const char *rel, int *fd_out);
+int  fsx_symlink(fsx *x, const char *rel, const char *target);
+int  fsx_finish_file(fsx *x, int fd, uint32_t mode, int64_t mtime_sec, uint32_t mtime_nsec);
+int  fsx_finish_dir(fsx *x, const char *rel, uint32_t mode, int64_t mtime_sec, uint32_t mtime_nsec);
+int  fsx_set_symlink_time(fsx *x, const char *rel, int64_t mtime_sec, uint32_t mtime_nsec);
+
+/* Deferred directory metadata (applied children-first at the end). */
+typedef struct { char *path; uint32_t mode; int64_t mt; uint32_t mt_ns; } dirmeta_t;
+typedef struct { dirmeta_t *v; size_t n, cap; } dirlist_t;
+int  dirlist_add(dirlist_t *d, const char *path, uint32_t mode, int64_t mt, uint32_t mt_ns);
+void dirlist_apply(dirlist_t *d, fsx *x);
+void dirlist_free(dirlist_t *d);
+
+/* ------------------------------------------------------------------ */
+/* Foreign formats via libarchive (foreign.c)                          */
+/* ------------------------------------------------------------------ */
+typedef enum { FOREIGN_LIST, FOREIGN_EXTRACT, FOREIGN_TEST } foreign_mode;
+helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
+                        helc_options *o, helc_list_cb cb, void *user, helc_stats *st);
+helc_status foreign_probe(const char *path);
+
+#endif /* HELC_INTERNAL_H */
