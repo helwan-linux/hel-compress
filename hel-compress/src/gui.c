@@ -613,11 +613,14 @@ int main(int argc, char **argv)
     set_busy(a, FALSE);
 
     /* hel-gui archive.hc            -> open it
-     * hel-gui file1 dir2 ...        -> compress them */
-    if (argc == 2 && looks_like_archive(argv[1])) {
+     * hel-gui file1 dir2 ...        -> compress them
+     * hel-gui --compress x.zip      -> compress it even though it looks like an archive */
+    int first = 1, force_compress = 0;
+    if (argc > 1 && !strcmp(argv[1], "--compress")) { force_compress = 1; first = 2; }
+    if (!force_compress && argc == 2 && looks_like_archive(argv[1])) {
         open_archive(a, argv[1]);
     } else {
-        for (int i = 1; i < argc; i++) {
+        for (int i = first; i < argc; i++) {
             char *abs = g_canonicalize_filename(argv[i], NULL);
             add_input(a, abs);
             g_free(abs);

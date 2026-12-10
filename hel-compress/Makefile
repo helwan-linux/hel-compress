@@ -56,6 +56,7 @@ $(BUILD)/test_main: tests/test_main.c $(BUILD)/libhelc.a src/internal.h
 test: $(BUILD)/test_main $(BUILD)/hel-compress
 	$(BUILD)/test_main
 	sh tests/cli_test.sh $(BUILD)/hel-compress
+	sh tests/fm_test.sh $(BUILD)/hel-compress integration/hel-fm-action
 
 # sanitizer builds: make sanitize SAN=address,undefined  (or SAN=thread)
 SAN ?= address,undefined
@@ -72,11 +73,22 @@ install: all
 	  install -Dm644 hel-compress.xml $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml; \
 	  install -Dm644 icons/hel-compress.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/hel-compress.png; \
 	fi
+	install -Dm755 integration/hel-fm-action $(DESTDIR)$(BINDIR)/hel-fm-action
+	for f in integration/nemo/*.nemo_action; do \
+	  install -Dm644 $$f $(DESTDIR)$(DATADIR)/nemo/actions/$$(basename $$f); \
+	done
 	install -Dm644 include/helc.h $(DESTDIR)$(PREFIX)/include/helc.h
 	install -Dm644 docs/FORMAT.md $(DESTDIR)$(DATADIR)/doc/hel-compress/FORMAT.md
+ifeq ($(DESTDIR),)
+	-update-mime-database $(DATADIR)/mime 2>/dev/null
+	-update-desktop-database -q $(DATADIR)/applications 2>/dev/null
+	-gtk-update-icon-cache -q -t -f $(DATADIR)/icons/hicolor 2>/dev/null
+	@echo "Restart Nemo to see the new context-menu entries:  nemo -q"
+endif
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/hel-compress $(DESTDIR)$(BINDIR)/hel-gui \
+	rm -f $(DESTDIR)$(BINDIR)/hel-compress $(DESTDIR)$(BINDIR)/hel-gui $(DESTDIR)$(BINDIR)/hel-fm-action \
+	      $(DESTDIR)$(DATADIR)/nemo/actions/hel-compress-*.nemo_action \
 	      $(DESTDIR)$(DATADIR)/applications/hel-compress.desktop \
 	      $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml \
 	      $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/hel-compress.png \

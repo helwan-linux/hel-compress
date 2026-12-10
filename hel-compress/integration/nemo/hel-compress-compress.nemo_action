@@ -1,0 +1,11 @@
+[Nemo Action]
+Name=Compress to .hc
+Name[ar]=ضغط إلى .hc
+Comment=Create a Helwan Compress archive from the selection
+Comment[ar]=إنشاء أرشيف هيل كومبرس من العناصر المحددة
+Exec=hel-fm-action compress-quick %F
+Icon-Name=hel-compress
+Selection=any
+Extensions=any
+Quote=double
+Dependencies=hel-compress;hel-fm-action;

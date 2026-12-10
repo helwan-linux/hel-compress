@@ -1,0 +1,93 @@
+#!/bin/sh
+# hel-fm-action - helper behind the file-manager (Nemo) context-menu entries.
+#
+#   hel-fm-action extract-here   ARCHIVE...   extract next to each archive
+#   hel-fm-action extract-folder ARCHIVE...   extract into "<name>/" next to each archive
+#   hel-fm-action compress-quick FILE...      create <name>.hc next to the first item
+#   hel-fm-action compress-gui   FILE...      open the GUI to choose options
+#
+# Never evals or word-splits file names: everything is passed as "$@" / quoted.
+# Encrypted archives are handed to the GUI because there is no terminal to ask for a password.
+
+NAME="Helwan Compress"
+CLI=${HEL_COMPRESS_BIN:-hel-compress}
+GUI=${HEL_GUI_BIN:-hel-gui}
+
+esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+note() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -i hel-compress -- "$NAME" "$(esc "$1")"
+    else
+        printf '%s: %s\n' "$NAME" "$1" >&2
+    fi
+}
+
+# first path "<base>", "<base> (2)", ... that does not exist ($2 = suffix)
+unused() {
+    cand="$1$2"
+    n=2
+    while [ -e "$cand" ] || [ -L "$cand" ]; do
+        cand="$1 ($n)$2"
+        n=$((n + 1))
+    done
+    printf '%s' "$cand"
+}
+
+strip_ext() {
+    b=$1
+    for e in .tar.gz .tar.bz2 .tar.xz .tar.zst .tgz .tbz2 .txz .hc .zip .7z .rar .tar .gz .bz2 .xz .zst .iso .cpio; do
+        case $b in *"$e") b=${b%"$e"}; break ;; esac
+    done
+    [ -n "$b" ] || b=extracted
+    printf '%s' "$b"
+}
+
+mode=$1
+[ $# -ge 2 ] || { echo "usage: hel-fm-action MODE FILE..." >&2; exit 2; }
+shift
+
+case $mode in
+extract-here|extract-folder)
+    for f in "$@"; do
+        dir=$(dirname -- "$f")
+        base=$(basename -- "$f")
+        if [ "$mode" = extract-folder ]; then
+            dest=$(unused "$dir/$(strip_ext "$base")" "")
+        else
+            dest=$dir
+        fi
+        out=$("$CLI" extract -q -C "$dest" -- "$f" 2>&1)
+        rc=$?
+        if [ $rc -eq 3 ]; then
+            "$GUI" "$f" &                      # needs a password: let the GUI ask
+        elif [ $rc -ne 0 ]; then
+            note "$base: $(printf '%s' "$out" | head -n 3 | tr '\n' ' ')"
+        else
+            msg="$base → $(basename -- "$dest")"
+            [ -n "$out" ] && msg="$msg ($(printf '%s' "$out" | head -n 1))"
+            note "$msg"
+        fi
+    done
+    ;;
+compress-quick)
+    first=$1
+    dir=$(dirname -- "$first")
+    if [ $# -eq 1 ]; then base=$(basename -- "$first"); else base=archive; fi
+    out=$(unused "$dir/$base" ".hc")
+    msgs=$("$CLI" compress -q -o "$out" -- "$@" 2>&1)
+    rc=$?
+    if [ $rc -eq 0 ]; then
+        note "$(basename -- "$out")"
+    else
+        note "$(printf '%s' "$msgs" | head -n 3 | tr '\n' ' ')"
+    fi
+    ;;
+compress-gui)
+    exec "$GUI" --compress "$@"
+    ;;
+*)
+    echo "unknown mode: $mode" >&2
+    exit 2
+    ;;
+esac

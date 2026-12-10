@@ -76,6 +76,19 @@ Open an archive to browse it, test it or extract it. Work runs in a background t
 with a progress bar and a Cancel button. `hel-gui backup.hc` opens an archive directly; the
 desktop entry registers `.hc` and the common archive types. Right-to-left layout is automatic for Arabic.
 
+## File manager integration (Cinnamon / Nemo)
+
+`make install` adds four right-click entries to Nemo (restart it with `nemo -q`):
+
+* **Extract Here** and **Extract to Folder** on archives (`.hc`, zip, 7z, rar, tar.\*, iso, …). The folder variant
+  never merges into an existing folder. Encrypted archives open in the GUI so it can ask for the password.
+* **Compress to .hc** on any selection (one item → `<name>.hc`, several → `archive.hc`, never overwrites).
+* **Compress with Options…** opens the GUI with the selection loaded.
+
+Results appear as desktop notifications (needs `notify-send`). Double-clicking an archive and
+"Open With → Helwan Compress" work through the desktop entry and MIME type. The actions are plain
+`.nemo_action` files in `integration/nemo/` and call `hel-fm-action`, so adapting them to other file managers is easy.
+
 ## Security model
 
 * **Confidentiality & integrity:** Argon2id (256 MiB, 3 passes by default) derives the key;
@@ -148,6 +161,7 @@ MIT.
 * **الملفات الكبيرة:** معالجة متدفقة (streaming) بذاكرة محدودة بدل تحميل الملف كله في الرام.
 * **السرعة:** معالجة متوازية على كل أنوية المعالج. الإعداد الافتراضي (zstd) حوالي 260 ميجا/ث على نواة واحدة.
 * **آلاف الملفات الصغيرة:** وضع solid بيضغط بيانات الملفات مع بياناتها الوصفية، فالأرشيف بيطلع صغير جدًا.
+* **الكليك يمين (Cinnamon/Nemo):** استخراج هنا، استخراج إلى مجلد، ضغط إلى .hc، وضغط بخيارات (بعد `make install` ثم `nemo -q`).
 * **الأمان وقت الفك:** مستحيل الكتابة خارج مجلد الاستخراج (حماية من `../` والروابط الرمزية).
 * **صيغة موثّقة:** [docs/FORMAT.md](hel-compress/docs/FORMAT.md) وكل أرشيف بيعرّف نفسه، فمش لازم تفتكر الخوارزمية.
 * **اختبارات:** 278 اختبار للمكتبة و54 للـ CLI، ونضيفة تحت ASan وUBSan وTSan.

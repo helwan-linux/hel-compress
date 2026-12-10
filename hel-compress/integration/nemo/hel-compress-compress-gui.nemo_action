@@ -1,0 +1,11 @@
+[Nemo Action]
+Name=Compress with Options…
+Name[ar]=ضغط بخيارات…
+Comment=Choose method, encryption and destination
+Comment[ar]=اختيار الطريقة والتشفير والوجهة
+Exec=hel-fm-action compress-gui %F
+Icon-Name=hel-compress
+Selection=any
+Extensions=any
+Quote=double
+Dependencies=hel-compress;hel-fm-action;

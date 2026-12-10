@@ -1,0 +1,11 @@
+[Nemo Action]
+Name=Extract to Folder
+Name[ar]=استخراج إلى مجلد
+Comment=Extract each archive into a folder named after it
+Comment[ar]=استخراج كل أرشيف إلى مجلد باسمه
+Exec=hel-fm-action extract-folder %F
+Icon-Name=hel-compress
+Selection=any
+Extensions=hc;zip;7z;rar;tar;gz;tgz;bz2;tbz2;xz;txz;zst;iso;cpio;
+Quote=double
+Dependencies=hel-compress;hel-fm-action;

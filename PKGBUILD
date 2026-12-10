@@ -7,6 +7,8 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/helwan-linux/hel-compress"
 license=('MIT')
 depends=('zlib' 'bzip2' 'zstd' 'xz' 'libsodium' 'libarchive' 'gtk3')
+optdepends=('libnotify: desktop notifications from the file-manager actions'
+            'nemo: right-click actions on Cinnamon')
 makedepends=('gcc' 'make' 'pkgconf')
 checkdepends=('zip' 'diffutils' 'tar')
 source=("git+https://github.com/helwan-linux/hel-compress.git")
