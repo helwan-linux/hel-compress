@@ -70,6 +70,7 @@
 "  -f, --force           overwrite existing files / archive\n" \
 "      --no-smart        also try to compress jpg/mp4/zip/... files\n" \
 "      --no-solid        compress every file on its own (default: files share blocks)\n" \
+"      --no-prompt       never ask for a password (fail with exit code 3 instead)\n" \
 "  -q, --quiet           no progress, only errors\n" \
 "  -v, --verbose         more detail\n" \
 "      --lang en|ar      message language\n" \
@@ -104,6 +105,7 @@
 "  -f, --force           استبدال الملفات/الأرشيف الموجودة\n" \
 "      --no-smart        محاولة ضغط ملفات jpg/mp4/zip... أيضًا\n" \
 "      --no-solid        ضغط كل ملف لوحده (الافتراضي: الملفات تتشارك نفس الكتل)\n" \
+"      --no-prompt       عدم سؤال كلمة المرور أبدًا (الفشل بكود خروج 3)\n" \
 "  -q, --quiet           بدون شريط تقدم، الأخطاء فقط\n" \
 "  -v, --verbose         تفاصيل أكثر\n" \
 "      --lang en|ar      لغة الرسائل\n" \

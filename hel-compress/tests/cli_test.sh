@@ -57,7 +57,8 @@ grep -q 'x1b' list.txt && ok || bad "ESC should be escaped"
 # encryption
 printf 'correct horse' > pw.txt
 expect_ok "$BIN" compress -q -e --kdf interactive --password-file pw.txt src -o enc.hc
-expect_exit 3 "$BIN" test -q enc.hc </dev/null
+expect_exit 3 "$BIN" test -q --no-prompt enc.hc
+expect_exit 1 "$BIN" compress -q -e --no-prompt src -o np.hc
 printf 'wrong' > pw2.txt
 expect_exit 3 "$BIN" test -q --password-file pw2.txt enc.hc
 expect_ok "$BIN" test -q --password-file pw.txt enc.hc

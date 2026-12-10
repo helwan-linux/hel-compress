@@ -57,7 +57,7 @@ extract-here|extract-folder)
         else
             dest=$dir
         fi
-        out=$("$CLI" extract -q -C "$dest" -- "$f" 2>&1)
+        out=$("$CLI" extract -q --no-prompt -C "$dest" -- "$f" 2>&1)
         rc=$?
         if [ $rc -eq 3 ]; then
             "$GUI" "$f" &                      # needs a password: let the GUI ask

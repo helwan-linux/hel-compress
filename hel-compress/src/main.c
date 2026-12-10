@@ -124,7 +124,7 @@ static int usage_error(const char *fmt, const char *arg)
 typedef struct {
     command_t cmd;
     const char *output, *dir, *pwfile;
-    int pwstdin, encrypt, force, no_smart, no_solid;
+    int pwstdin, encrypt, force, no_smart, no_solid, noprompt;
     helc_algo algo;
     int level, threads;
     uint64_t chunk;
@@ -216,7 +216,10 @@ static int cmd_compress(cli_t *c)
     if (c->encrypt) {
         int r = noninteractive_pw(c);
         if (r < 0) return EXIT_ERR;
-        if (r == 0 && ask_password(1) != 0) return EXIT_ERR;
+        if (r == 0) {
+            if (c->noprompt) { fprintf(stderr, "hel-compress: %s\n", tr(T_PW_NOTTY)); return EXIT_ERR; }
+            if (ask_password(1) != 0) return EXIT_ERR;
+        }
         o.password = pwbuf;
         pw_set = 1;
     }
@@ -292,7 +295,7 @@ static int cmd_read(cli_t *c)
         else rc = helc_list(archive, &o, list_cb, &lc, &st);
 
         int pw_problem = rc == HELC_ERR_PASSWORD_REQUIRED || rc == HELC_ERR_BAD_PASSWORD;
-        if (!pw_problem || fixed || g_intr) break;
+        if (!pw_problem || fixed || c->noprompt || g_intr) break;
         if (rc == HELC_ERR_BAD_PASSWORD) {
             clear_progress();
             fprintf(stderr, "hel-compress: %s\n", tr_status(rc));
@@ -330,7 +333,7 @@ static int cmd_read(cli_t *c)
 }
 
 /* ------------------------------------------------------------------ */
-enum { OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD };
+enum { OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD };
 
 static const struct option long_opts[] = {
     { "output", required_argument, 0, 'o' },
@@ -348,6 +351,7 @@ static const struct option long_opts[] = {
     { "force", no_argument, 0, 'f' },
     { "no-smart", no_argument, 0, OPT_NOSMART },
     { "no-solid", no_argument, 0, OPT_NOSOLID },
+    { "no-prompt", no_argument, 0, OPT_NOPROMPT },
     { "quiet", no_argument, 0, 'q' },
     { "verbose", no_argument, 0, 'v' },
     { "lang", required_argument, 0, OPT_LANG },
@@ -437,6 +441,7 @@ int main(int argc, char **argv)
         case 'f': c.force = 1; break;
         case OPT_NOSMART: c.no_smart = 1; break;
         case OPT_NOSOLID: c.no_solid = 1; break;
+        case OPT_NOPROMPT: c.noprompt = 1; break;
         case 'q': ui.quiet = 1; break;
         case 'v': ui.verbose = 1; break;
         case OPT_LANG: break;
