@@ -7,7 +7,11 @@ DATADIR ?= $(PREFIX)/share
 CC      ?= gcc
 CFLAGS  ?= -O2 -g
 WARN    := -Wall -Wextra -Wformat=2 -Wshadow -Wno-unused-parameter -Wno-format-nonliteral
-override CFLAGS += -std=gnu11 -D_FILE_OFFSET_BITS=64 -fstack-protector-strong -D_FORTIFY_SOURCE=2 $(WARN) -Iinclude
+override CFLAGS += -std=gnu11 -D_FILE_OFFSET_BITS=64 -fstack-protector-strong $(WARN) -Iinclude
+# distros (makepkg, dpkg-buildflags) already set _FORTIFY_SOURCE; only add it when they did not
+ifeq ($(findstring FORTIFY_SOURCE,$(CFLAGS)),)
+override CFLAGS += -D_FORTIFY_SOURCE=2
+endif
 LDFLAGS ?=
 
 PKGS_CORE := libzstd liblzma libsodium libarchive zlib

@@ -73,7 +73,9 @@ cp out.hc dmg.hc; printf '\377' | dd of=dmg.hc bs=1 seek=200 conv=notrunc 2>/dev
 expect_exit 4 "$BIN" test -q dmg.hc
 head -c 100 out.hc > cut.hc
 expect_exit 4 "$BIN" test -q cut.hc
-expect_exit 4 "$BIN" test -q /etc/hostname
+printf 'Helwan\n' > hn.txt
+expect_exit 4 "$BIN" test -q hn.txt
+expect_exit 4 "$BIN" extract -q hn.txt -C hn_out
 expect_exit 1 "$BIN" test -q /nonexistent.hc
 
 # foreign formats through the same command

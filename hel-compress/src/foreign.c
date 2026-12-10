@@ -16,7 +16,20 @@ static struct archive *open_reader(const char *path, const char *password)
 {
     struct archive *a = archive_read_new();
     if (!a) return NULL;
-    archive_read_support_format_all(a);
+    /* Explicit list instead of support_format_all(): that also enables "mtree", whose
+     * detector accepts any one-word text file (e.g. /etc/hostname) as an archive. */
+    archive_read_support_format_tar(a);
+    archive_read_support_format_zip(a);
+    archive_read_support_format_7zip(a);
+    archive_read_support_format_rar(a);
+    archive_read_support_format_rar5(a);
+    archive_read_support_format_iso9660(a);
+    archive_read_support_format_cpio(a);
+    archive_read_support_format_ar(a);
+    archive_read_support_format_xar(a);
+    archive_read_support_format_cab(a);
+    archive_read_support_format_lha(a);
+    archive_read_support_format_warc(a);
     archive_read_support_filter_all(a);
     if (password && *password) archive_read_add_passphrase(a, password);
     if (archive_read_open_filename(a, path, 64 * 1024) != ARCHIVE_OK) {

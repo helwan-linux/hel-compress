@@ -696,6 +696,14 @@ static void test_foreign(void)
     CHECK_ST(helc_test(junk, &o, NULL), HELC_ERR_FORMAT);
     put_file(junk, "", 0, 0644);
     CHECK_ST(helc_test(junk, &o, NULL), HELC_ERR_FORMAT);
+    /* one-word text files (like /etc/hostname) must not be mistaken for mtree archives */
+    static const char *const words[] = { "Helwan\n", "localhost\n", "hostname uid=0\n", "/set type=file\n" };
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
+        put_file(junk, words[i], strlen(words[i]), 0644);
+        CHECK_ST(helc_test(junk, &o, NULL), HELC_ERR_FORMAT);
+        helc_info inf;
+        CHECK(helc_probe(junk, &inf) != HELC_OK);
+    }
     CHECK_ST(helc_test("/nonexistent/file.hc", &o, NULL), HELC_ERR_IO);
 }
 
