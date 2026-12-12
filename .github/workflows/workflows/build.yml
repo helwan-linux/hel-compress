@@ -1,0 +1,53 @@
+name: Build and Test hel-compress
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+
+jobs:
+  # Tests the code in this checkout (not a remote clone) with sanitizers.
+  test-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libzstd-dev liblzma-dev libbz2-dev \
+            zlib1g-dev libsodium-dev libarchive-dev libgtk-3-dev zip
+      - name: Build
+        working-directory: hel-compress
+        run: make
+      - name: Test
+        working-directory: hel-compress
+        run: make test
+      - name: AddressSanitizer + UBSan
+        working-directory: hel-compress
+        run: make clean && make sanitize SAN=address,undefined
+      - name: ThreadSanitizer
+        working-directory: hel-compress
+        run: make clean && make sanitize SAN=thread
+
+  test-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm git gcc make pkgconf gtk3 zlib bzip2 zstd xz libsodium libarchive zip diffutils tar
+      - uses: actions/checkout@v4
+      - name: Build, test and stage an install
+        working-directory: hel-compress
+        run: |
+          make
+          make test
+          make DESTDIR="$PWD/stage" PREFIX=/usr install
+          tar -C stage -czf ../hel-compress-arch.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hel-compress-arch-build
+          path: hel-compress-arch.tar.gz
