@@ -434,12 +434,24 @@ static helc_status tool_sqfs(const char *const *inputs, int n, const char *stage
     return rc;
 }
 
-static helc_status tool_brotli(const char *in, const char *out, wctx *c)
+/* brotli / lrzip: compress a finished file with the external program (more robust than
+ * libarchive's pipe-based filter for these) */
+static helc_status tool_brotli(const char *prog, const char *in, const char *out, wctx *c)
 {
     helc_options *o = c->o;
-    const char *names[] = { "brotli", NULL };
+    const char *names[] = { prog, NULL };
     char *tool = tool_find(names);
-    if (!tool) return fail(o, HELC_ERR_UNSUPPORTED, "brotli formats need the brotli program");
+    if (!tool) return fail(o, HELC_ERR_UNSUPPORTED, "this format needs the %s program", prog);
+    if (!strcmp(prog, "lrzip")) {
+        char lv[8];
+        snprintf(lv, sizeof lv, "-L%d", o->level > 0 ? clampi(o->level, 1, 9) : 7);
+        char dash[PATH_MAX + 3];
+        if (in[0] == '-') { snprintf(dash, sizeof dash, "./%s", in); in = dash; }
+        const char *argv[] = { tool, "-q", "-f", lv, "-o", out, in, NULL };
+        helc_status rc = run_checked(argv, NULL, NULL, o, "lrzip", 0);
+        free(tool);
+        return rc;
+    }
     char q[16];
     snprintf(q, sizeof q, "--quality=%d", o->level > 0 ? clampi(o->level, 0, 11) : 6);
     char dashfix[PATH_MAX + 3];
@@ -572,16 +584,16 @@ helc_status writer_create(const fmt_t *f, const char *const *inputs, int n, cons
             fmt_t tmpf = *f;
             tmpf.base = "tar"; tmpf.filter = NULL;
             rc = la_write(&tmpf, inputs, (const char *const *)tops, n, s1, 0, &c);
-            if (rc == HELC_OK) { rc = tool_brotli(s1, s2, &c); unlink(s1); cur = s2; }
+            if (rc == HELC_OK) { rc = tool_brotli(f->prog, s1, s2, &c); unlink(s1); cur = s2; }
         } else {
             rc = la_write(f, inputs, (const char *const *)tops, n, s1, direct ? enc : 0, &c);
         }
         break;
     }
     case IMPL_BR:
-        if (n != 1) { rc = fail(o, HELC_ERR_INVALID_ARG, "br holds exactly one file: use tar.br for several"); break; }
-        { struct stat sb; if (stat(inputs[0], &sb) != 0 || !S_ISREG(sb.st_mode)) { rc = fail(o, HELC_ERR_INVALID_ARG, "br holds exactly one regular file: use tar.br for folders"); break; } }
-        rc = tool_brotli(inputs[0], s1, &c);
+        if (n != 1) { rc = fail(o, HELC_ERR_INVALID_ARG, "%s holds exactly one file: use a tar format for several", f->pub.name); break; }
+        { struct stat sb; if (stat(inputs[0], &sb) != 0 || !S_ISREG(sb.st_mode)) { rc = fail(o, HELC_ERR_INVALID_ARG, "%s holds exactly one regular file: use a tar format for folders", f->pub.name); break; } }
+        rc = tool_brotli(f->prog, inputs[0], s1, &c);
         tool_made = 1;
         break;
     case IMPL_RAR:

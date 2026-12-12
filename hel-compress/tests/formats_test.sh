@@ -19,11 +19,11 @@ avail() { "$BIN" formats | awk -v f="$1" '$1==f {print $3}'; }
 for f in $("$BIN" formats | awk 'NR>1 && NF>=3 && $3=="yes" {print $1}'); do
     case $f in
     shar) continue ;;                                  # a shell script: not readable by design
-    gz|bz2|xz|lzma|zst|lz4|lz|lzo|Z|br) in=single.txt ;;
+    gz|bz2|xz|lzma|zst|lz4|lz|lzo|Z|lrz|br) in=single.txt ;;
     ar) mkdir -p flat; echo a > flat/a.txt; in=flat/a.txt ;;
     *) in=src ;;
     esac
-    rm -rf x; mkdir x
+    chmod -R u+rwX x 2>/dev/null; rm -rf x; mkdir x
     if ! "$BIN" compress -q -F "$f" $in -o "o.$f" 2>err; then bad "create $f: $(head -2 err | tr '\n' ' ')"; continue; fi
     if ! "$BIN" extract -q "o.$f" -C x 2>err; then bad "extract $f: $(head -2 err | tr '\n' ' ')"; continue; fi
     case $in in
@@ -44,7 +44,7 @@ enc() { # label, expected-file, args...
     label=$1; want=$2; shift 2
     "$BIN" compress -q -e --password-file pw "$@" src 2>err || { bad "$label create: $(head -2 err | tr '\n' ' ')"; return; }
     [ -f "$want" ] || { bad "$label: expected $want"; return; }
-    rm -rf x; mkdir x
+    chmod -R u+rwX x 2>/dev/null; rm -rf x; mkdir x
     "$BIN" extract -q --password-file pw "$want" -C x 2>err || { bad "$label extract: $(head -2 err | tr '\n' ' ')"; return; }
     diff -r src x/src >/dev/null 2>&1 || { bad "$label content differs"; return; }
     "$BIN" extract -q --no-prompt --password-file bad "$want" -C y 2>/dev/null; [ $? -eq 3 ] || { bad "$label accepted a wrong password"; return; }
@@ -68,5 +68,5 @@ head -c 2000 e4.tar.zst.hce > tr.hce
 "$BIN" extract -q --no-prompt --password-file pw tr.hce -C z 2>/dev/null && bad "truncated .hce accepted" || ok
 
 echo "formats: $pass passed, $fail failed, $skip skipped"
-rm -rf "$T"
+chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"
 [ "$fail" = 0 ]

@@ -35,7 +35,7 @@ static fmt_t formats[] = {
     { F("tar.lz", ".tar.lz", "tar + lzip", E_ANY, 1, NULL), "", IMPL_LA, "tar", "lzip", NULL },
     { F("tar.lzo", ".tar.lzo", "tar + lzop (needs lzop)", E_ANY, 1, "lzop"), ".tzo", IMPL_LA, "tar", "lzop", "lzop" },
     { F("tar.Z", ".tar.Z", "tar + compress (classic Unix)", E_ANY, 1, NULL), ".taz", IMPL_LA, "tar", "compress", NULL },
-    { F("tar.lrz", ".tar.lrz", "tar + lrzip (needs lrzip)", E_ANY, 1, "lrzip"), ".tlrz", IMPL_LA, "tar", "lrzip", "lrzip" },
+    { F("tar.lrz", ".tar.lrz", "tar + lrzip (needs lrzip)", E_ANY, 1, "lrzip"), ".tlrz", IMPL_TARBR, "tar", NULL, "lrzip" },
     { F("tar.br", ".tar.br", "tar + brotli (needs brotli)", E_ANY, 1, "brotli"), ".tbr", IMPL_TARBR, "tar", NULL, "brotli" },
     /* cpio family (initramfs and package payloads) */
     { F("cpio", ".cpio", "cpio newc (no compression)", E_ANY, 1, NULL), "", IMPL_LA, "cpio", NULL, NULL },
@@ -59,7 +59,7 @@ static fmt_t formats[] = {
     { F("lz", ".lz", "lzip, one file", E_ANY, 1, NULL), "", IMPL_RAW, "raw", "lzip", NULL },
     { F("lzo", ".lzo", "lzop, one file (needs lzop)", E_ANY, 1, "lzop"), "", IMPL_RAW, "raw", "lzop", "lzop" },
     { F("Z", ".Z", "compress, one file (classic Unix)", E_ANY, 1, NULL), "", IMPL_RAW, "raw", "compress", NULL },
-    { F("lrz", ".lrz", "lrzip, one file (needs lrzip)", E_ANY, 1, "lrzip"), "", IMPL_RAW, "raw", "lrzip", "lrzip" },
+    { F("lrz", ".lrz", "lrzip, one file (needs lrzip)", E_ANY, 1, "lrzip"), "", IMPL_BR, NULL, NULL, "lrzip" },
     { F("br", ".br", "brotli, one file (needs brotli)", E_ANY, 1, "brotli"), "", IMPL_BR, NULL, NULL, "brotli" },
 };
 #define NFMT ((int)(sizeof formats / sizeof *formats))
