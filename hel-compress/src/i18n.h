@@ -42,6 +42,10 @@
  X(T_BAD_NUM, "invalid value for %s: %s", "قيمة غير صالحة للخيار %s: %s") \
  X(T_BAD_KDF, "unknown --kdf value '%s' (interactive, moderate, sensitive)", "قيمة --kdf غير معروفة '%s' (interactive أو moderate أو sensitive)") \
  X(T_ABORTED, "aborted", "تم الإيقاف") \
+ X(T_BAD_FORMAT, "unknown format '%s' (run: hel-compress formats)", "صيغة غير معروفة '%s' (شغّل: hel-compress formats)") \
+ X(T_FORMAT_MISSING, "format %s is not available: a required program is not installed (run: hel-compress formats)", "الصيغة %s غير متاحة: برنامج مطلوب غير مثبّت (شغّل: hel-compress formats)") \
+ X(T_ENC_HEAD, "Encryption methods (--encryption NAME, used with -e):", "طرق التشفير (--encryption NAME مع -e):") \
+ X(T_ENC_USAGE, "Examples:  hel-compress compress -e photos/ -o p.zip   (zip AES-256)\n           hel-compress compress -e data/ -o d.tar.zst   (any other format: written as d.tar.zst.hce)", "أمثلة:  hel-compress compress -e photos/ -o p.zip   (zip بتشفير AES-256)\n         hel-compress compress -e data/ -o d.tar.zst   (أي صيغة تانية: بيتكتب d.tar.zst.hce)") \
  X(T_ENC_NOTE, "archive is encrypted (names and contents are hidden)", "الأرشيف مشفّر (الأسماء والمحتوى مخفية)") \
  X(T_HELP, \
 "Helwan Compress %s - fast, safe archives\n" \
@@ -51,18 +55,23 @@
 "  hel-compress extract  [options] <archive> [-C dir]\n" \
 "  hel-compress list     [options] <archive>\n" \
 "  hel-compress test     [options] <archive>\n" \
+"  hel-compress formats                       (every format and encryption method)\n" \
 "\n" \
 "Commands also work in other languages: ضغط / فك / عرض / اختبار, comprimir / descomprimir,\n" \
 "压缩 / 解压 / 列表 / 测试, compresser / extraire, komprimieren / entpacken.\n" \
 "\n" \
 "Options:\n" \
 "  -o, --output FILE     archive to create (default: <first input>.hc)\n" \
+"  -F, --format NAME     hc (default), zip, 7z, rar, tar.gz, tar.xz, tar.zst, gz, xz, iso...\n" \
+"                        (default: taken from the extension of -o; see 'formats')\n" \
 "  -C, --directory DIR   extract into DIR (default: current directory)\n" \
-"  -a, --algo NAME       zstd (default), xz, deflate, bzip2, store\n" \
+"  -a, --algo NAME       zstd (default), xz, deflate, bzip2, store (7z also: lzma, ppmd)\n" \
 "  -l, --level N         compression level (zstd 1-22, xz/deflate/bzip2 1-9)\n" \
 "  -j, --threads N       worker threads (default: all CPUs, max 16)\n" \
 "      --chunk-size SIZE block size, e.g. 1M, 4M (default), 64M\n" \
-"  -e, --encrypt         encrypt with a password (Argon2id + XChaCha20-Poly1305)\n" \
+"  -e, --encrypt         encrypt with a password (hc: Argon2id + XChaCha20-Poly1305,\n" \
+"                        zip/7z/rar: AES-256, other formats: wrapped as .hce)\n" \
+"      --encryption NAME aes256 | aes128 | zipcrypt | seal | gpg (see 'formats')\n" \
 "      --kdf LEVEL       interactive | moderate (default) | sensitive\n" \
 "      --password-file F read the password from the first line of F\n" \
 "      --password-stdin  read the password from standard input\n" \
@@ -77,7 +86,7 @@
 "  -h, --help            this help\n" \
 "  -V, --version         version\n" \
 "\n" \
-"extract/list/test also read zip, tar(.gz/.bz2/.xz/.zst), 7z, rar, iso, cpio...\n" \
+"extract/list/test also read zip, tar(.gz/.bz2/.xz/.zst), 7z, rar, iso, cpio, .hce, .gpg...\n" \
 "Exit codes: 0 ok, 1 error, 2 usage, 3 password, 4 damaged archive, 130 cancelled.\n", \
 "هيل كومبرس %s - أرشفة سريعة وآمنة\n" \
 "\n" \
@@ -86,18 +95,23 @@
 "  hel-compress extract  [خيارات] <أرشيف> [-C مجلد]\n" \
 "  hel-compress list     [خيارات] <أرشيف>\n" \
 "  hel-compress test     [خيارات] <أرشيف>\n" \
+"  hel-compress formats                       (كل الصيغ وطرق التشفير المتاحة)\n" \
 "\n" \
 "الأوامر تعمل أيضًا بالعربية: ضغط / فك / عرض / اختبار\n" \
 "(وبالإسبانية والصينية والفرنسية والألمانية: comprimir، 压缩، compresser، komprimieren).\n" \
 "\n" \
 "الخيارات:\n" \
 "  -o, --output FILE     الأرشيف الناتج (الافتراضي: اسم أول ملف + .hc)\n" \
+"  -F, --format NAME     hc (افتراضي)، zip، 7z، rar، tar.gz، tar.xz، tar.zst، gz، xz، iso...\n" \
+"                        (الافتراضي: من امتداد -o؛ شوف أمر 'formats')\n" \
 "  -C, --directory DIR   مجلد الاستخراج (الافتراضي: المجلد الحالي)\n" \
 "  -a, --algo NAME       zstd (افتراضي)، xz، deflate، bzip2، store\n" \
 "  -l, --level N         مستوى الضغط (zstd من 1 إلى 22، والباقي من 1 إلى 9)\n" \
 "  -j, --threads N       عدد الخيوط (الافتراضي: كل المعالجات، حتى 16)\n" \
 "      --chunk-size SIZE حجم الكتلة، مثل 1M أو 4M (افتراضي) أو 64M\n" \
-"  -e, --encrypt         تشفير بكلمة مرور (Argon2id + XChaCha20-Poly1305)\n" \
+"  -e, --encrypt         تشفير بكلمة مرور (hc: Argon2id + XChaCha20-Poly1305،\n" \
+"                        zip/7z/rar: AES-256، باقي الصيغ: تغليف .hce)\n" \
+"      --encryption NAME aes256 | aes128 | zipcrypt | seal | gpg (شوف 'formats')\n" \
 "      --kdf LEVEL       interactive | moderate (افتراضي) | sensitive\n" \
 "      --password-file F قراءة كلمة المرور من أول سطر في الملف F\n" \
 "      --password-stdin  قراءة كلمة المرور من الإدخال القياسي\n" \
@@ -123,6 +137,9 @@
  X(T_G_CLEAR, "Clear", "مسح الكل") \
  X(T_G_DROP, "Drop files or folders here", "اسحب الملفات أو المجلدات إلى هنا") \
  X(T_G_ALGO, "Method", "الطريقة") \
+ X(T_G_FORMAT, "Format", "الصيغة") \
+ X(T_G_ENC_METHOD, "Encryption", "نوع التشفير") \
+ X(T_G_DEFAULT, "default", "افتراضي") \
  X(T_G_LEVEL, "Level", "المستوى") \
  X(T_G_THREADS, "Threads (0 = auto)", "الخيوط (0 = تلقائي)") \
  X(T_G_ENCRYPT, "Encrypt with a password", "تشفير بكلمة مرور") \

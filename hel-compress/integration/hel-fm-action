@@ -36,8 +36,12 @@ unused() {
 
 strip_ext() {
     b=$1
-    for e in .tar.gz .tar.bz2 .tar.xz .tar.zst .tgz .tbz2 .txz .hc .zip .7z .rar .tar .gz .bz2 .xz .zst .iso .cpio; do
+    for pass in 1 2; do
+    for e in .hce .gpg .tar.gz .tar.bz2 .tar.xz .tar.zst .tar.lz4 .tar.lzma .tar.lz .tar.lzo .tar.Z .tar.br .tgz .tbz2 .tbz .txz .tzst .tlz \
+             .cpio.gz .cpio.xz .cpio.zst .cpio.bz2 .cpio.lz4 .hc .zip .7z .rar .tar .gz .bz2 .xz .zst .lz4 .lzma .lz .lzo .Z .br \
+             .squashfs .sfs .xar .iso .cpio; do
         case $b in *"$e") b=${b%"$e"}; break ;; esac
+    done
     done
     [ -n "$b" ] || b=extracted
     printf '%s' "$b"

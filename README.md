@@ -1,4 +1,4 @@
-# Helwan Compress (`hel-compress`) 2.0
+# Helwan Compress (`hel-compress`) 2.1
 
 A fast, safe archiver for Linux: parallel compression, real authenticated
 encryption, a bilingual (Arabic/English) command line and GTK3 GUI, and it opens
@@ -22,11 +22,52 @@ documented file format ([docs/FORMAT.md](hel-compress/docs/FORMAT.md)):
 | Extraction safety | path traversal possible | `openat`/`O_NOFOLLOW` writer; `..`, absolute paths and symlink tricks refused |
 | Algorithms | "gzip" was really zlib | zstd, xz, deflate, bzip2, store (honestly named) |
 | Format | no header; you had to remember the algorithm | self-describing `.hc` |
-| Other formats | – | reads zip, tar(.gz/.bz2/.xz/.zst), 7z, rar, iso, cpio via libarchive |
+| Other formats | – | reads and (2.1) creates zip, tar.\*, 7z, rar, iso, cpio... |
 | Tests | none | 278 library checks + 54 CLI checks; clean under ASan, UBSan and TSan |
 
 **v2 archives are not compatible with v1** (v1 files had no header, so they cannot be
 identified reliably). v1 encryption was not secure; re-encrypt anything important.
+
+## New in 2.1: every format, every encryption method, one icon
+
+**Create** (not just read) all of these - `hel-compress formats` lists them with what is available on your machine:
+
+| Kind | Formats |
+|---|---|
+| Archives | `hc` (native), `zip`, `7z`, `rar`*, `squashfs`*, `iso`, `xar`, `shar`, `ar` |
+| tar + compressor | `tar`, `tar.gz` `tar.bz2` `tar.xz` `tar.lzma` `tar.zst` `tar.lz4` `tar.lz` `tar.lzo`* `tar.Z` `tar.lrz`* `tar.br`* |
+| cpio (initramfs) | `cpio`, `cpio.gz` `cpio.bz2` `cpio.xz` `cpio.zst` `cpio.lz4` |
+| One file | `gz` `bz2` `xz` `lzma` `zst` `lz4` `lz` `lzo`* `Z` `lrz`* `br`* |
+
+\* needs the matching program (`rar`, `mksquashfs`, `lzop`, `lrzip`, `brotli`). Everything else is built in.
+
+```bash
+hel-compress compress photos/ -o photos.tar.zst          # format taken from the extension
+hel-compress compress -F 7z -a lzma -l 9 docs/ -o d.7z    # -F picks the format; -a/-l tune it
+hel-compress compress -e photos/ -o p.zip                 # zip AES-256 (opens in 7-Zip / WinZip)
+hel-compress compress -e data/ -o d.tar.xz                # any other format -> d.tar.xz.hce
+hel-compress compress -e --encryption gpg data/ -o d.tar.xz   # OpenPGP symmetric -> d.tar.xz.gpg
+hel-compress extract d.tar.xz.hce                         # all of them extract with one command
+```
+
+**Encryption methods** (`-e`, `--encryption NAME`):
+
+| Name | Works with | Notes |
+|---|---|---|
+| native | hc | Argon2id + XChaCha20-Poly1305, names hidden (default for hc) |
+| aes256 | zip, 7z*, rar* | zip: WinZip AES-256 built in; 7z/rar: AES-256 with encrypted file names via the `7z` / `rar` program (default for these) |
+| aes128, zipcrypt | zip | AES-128 / legacy ZipCrypt (weak, only for old tools) |
+| seal | every format | wraps the finished archive in a `.hce` file (same crypto as `.hc`); default for tar.*, cpio.*, iso, single files... |
+| gpg | every format | OpenPGP symmetric AES-256 via `gpg` (`.gpg`) |
+
+Passwords still never go through the command line; external programs get them on stdin.
+`.hce`, `.gpg`, encrypted `7z`/`rar`, `squashfs` and `.br` are also opened by `extract`, `list` and `test`.
+The GUI has a Format and an Encryption picker.
+
+**One icon for every compressed file.** `make install` installs `hel-compress.xml`, a shared-mime-info
+override that gives *every* archive/compression type (zip, 7z, rar, tar.\*, gz, xz, zst, bz2, lz4, cpio, cab, squashfs,
+.hc, .hce ...) the Helwan Compress icon in Nemo / Nautilus / Thunar / any GIO file manager, in 10 sizes. Restart the
+file manager (`nemo -q`). Per user without root: `make install PREFIX=$HOME/.local`.
 
 ## Install
 
@@ -58,7 +99,7 @@ The command word works in several languages: `ضغط / فك / عرض / اختب�
 `comprimir / descomprimir`, `压缩 / 解压 / 列表 / 测试`, `compresser / extraire`,
 `komprimieren / entpacken`. Use `--lang ar` for Arabic messages (automatic when your locale is Arabic).
 
-Options: `-a zstd|xz|deflate|bzip2|store`, `-l LEVEL`, `-j THREADS`, `--chunk-size 1M..256M`,
+Options: `-F FORMAT`, `--encryption NAME`, `-a zstd|xz|deflate|bzip2|store` (7z also `lzma|ppmd`), `-l LEVEL`, `-j THREADS`, `--chunk-size 1M..256M`,
 `-e` (encrypt), `--kdf interactive|moderate|sensitive`, `-f` (overwrite), `--no-solid`,
 `--no-smart`, `-q`, `-v`. Exit codes: 0 ok, 1 error, 2 usage, 3 password, 4 damaged archive, 130 cancelled.
 
@@ -132,6 +173,9 @@ versus 9.8 KB for `tar | xz`.
 * Hard links are stored as separate files; owners, ACLs and xattrs are not stored.
 * Foreign formats get the same path-safety checks but no decompression-bomb limit unless you set
   `max_bytes` through the library API.
+* * Formats made by the libarchive writer (tar.\*, zip, 7z, cpio, iso...) are written sequentially and do not get `.hc`'s
+  parallel pipeline or "smart store"; hard links are stored as files. `shar` can be created but is a shell script, so it is not
+  opened by `extract`. libarchive's zip writer only offers deflate/store, and its 7z writer cannot encrypt (hence the `7z` program).
 * The GUI creates/extracts/tests/lists; it does not yet edit archives or show per-file progress for foreign formats.
 
 ## Library
@@ -167,6 +211,16 @@ MIT.
 * **اختبارات:** 278 اختبار للمكتبة و54 للـ CLI، ونضيفة تحت ASan وUBSan وTSan.
 
 > أرشيفات النسخة 1 مش متوافقة مع النسخة 2 (ملفاتها ماكانش ليها header)، ولازم إعادة تشفير أي حاجة مهمة كانت مشفّرة بالنسخة القديمة.
+
+## الجديد في 2.1: كل الصيغ وكل أنواع التشفير وأيقونة واحدة
+
+* **إنشاء** (مش بس فتح) كل الصيغ دي: `hc` و`zip` و`7z` و`rar` و`squashfs` و`iso` و`xar` و`tar` مع `gz/bz2/xz/lzma/zst/lz4/lz/lzo/Z/lrz/br`،
+  و`cpio` مع الضاغطات، وضغط ملف واحد (`gz xz zst bz2 ...`). الأمر `hel-compress formats` بيعرض المتاح على جهازك.
+  (الصيغ اللي علامتها * محتاجة برنامجها: `rar` و`mksquashfs` و`lzop` و`lrzip` و`brotli`.)
+* **التشفير لأي صيغة:** zip بـ AES-256/AES-128/ZipCrypt، و7z وrar بـ AES-256 مع إخفاء الأسماء (عن طريق برنامج `7z` / `rar`)،
+  وأي صيغة تانية بتتغلّف في ملف `.hce` (نفس تشفير `.hc`)، أو `gpg` للتوافق الكامل. مثال: `hel-compress compress -e بيانات/ -o ب.tar.xz`.
+* **أيقونة واحدة لكل الملفات المضغوطة:** `make install` بيركّب ملف MIME بيخلّي كل أنواع الأرشيف والضغط (zip و7z وrar وtar.* وgz وxz وzst
+  وbz2 وlz4 وcpio وcab وsquashfs و.hc و.hce ...) تظهر بأيقونة هيل كومبرس في Nemo وأي مدير ملفات. أعد تشغيل مدير الملفات: `nemo -q`.
 
 ## التثبيت
 

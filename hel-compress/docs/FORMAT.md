@@ -127,3 +127,15 @@ with compressible data; such files get their own `store` blocks.
 * Validate `path_len`/`link_len` *before* buffering a record, and reject a stream that
   ends inside a record or a file.
 * Listing an archive requires decompressing it, because entry records are part of the stream.
+
+## Appendix: the `.hce` wrapper (version 1)
+
+`.hce` encrypts any finished file (a `tar.zst`, a `zip`, an `iso`...) with the same construction as an encrypted
+`.hc`. The 68-byte header has exactly the `.hc` layout, except that the magic is `89 48 45 4C 45 0D 0A 1A`
+(`\x89 H E L E \r \n \x1a`), `flags` must be 1 (encrypted) and `chunk_size` must be 1 MiB. The header CRC covers
+the bytes as written (with the `HELE` magic). The key is Argon2id(password, salt); the secretstream additional data
+of the first frame is the header as it would be encoded with the `HELC` magic.
+
+The body is a sequence of frames `u32 len, ciphertext[len]`, each carrying up to 1 MiB of the plaintext file; the last
+frame has `TAG_FINAL`. A reader must reject a missing final frame (truncation) and trailing bytes after it. The
+plaintext is the original archive, which is then read by its own format.

@@ -36,7 +36,8 @@ struct App {
     GtkWidget *win, *stack;
     /* compress */
     GtkListStore *in_store;
-    GtkWidget *in_view, *algo, *level, *threads, *enc, *pw1, *pw2, *pw_box, *out_entry;
+    GtkWidget *in_view, *algo, *level, *threads, *enc, *pw1, *pw2, *pw_box, *out_entry, *fmt, *encm;
+    GPtrArray *fmts;                 /* const helc_format_info *, available formats only */
     GtkWidget *c_bar, *c_status, *c_start, *c_cancel;
     /* extract */
     GtkListStore *list_store;
@@ -45,7 +46,57 @@ struct App {
     Job *job;
 };
 
-static const helc_algo algo_ids[] = { HELC_ALGO_ZSTD, HELC_ALGO_XZ, HELC_ALGO_DEFLATE, HELC_ALGO_BZIP2, HELC_ALGO_STORE };
+static const helc_algo algo_ids[] = { HELC_ALGO_AUTO, HELC_ALGO_ZSTD, HELC_ALGO_XZ, HELC_ALGO_DEFLATE, HELC_ALGO_BZIP2,
+                                      HELC_ALGO_STORE, HELC_ALGO_LZMA, HELC_ALGO_PPMD };
+#define N_ALGOS ((int)(sizeof algo_ids / sizeof *algo_ids))
+
+static const helc_format_info *cur_format(App *a)
+{
+    int i = gtk_combo_box_get_active(GTK_COMBO_BOX(a->fmt));
+    return (i >= 0 && a->fmts && (guint)i < a->fmts->len) ? g_ptr_array_index(a->fmts, i) : NULL;
+}
+
+/* "seal" / "gpg" / "" : the wrapper suffix the chosen encryption adds to the file name */
+static const char *cur_enc_name(App *a)
+{
+    if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(a->enc))) return NULL;
+    return gtk_combo_box_get_active_id(GTK_COMBO_BOX(a->encm));
+}
+
+static const char *wrapper_suffix(App *a)
+{
+    const helc_format_info *f = cur_format(a);
+    const char *m = cur_enc_name(a);
+    if (!f || !m) return "";
+    if (!strcmp(m, "seal")) return ".hce";
+    if (!strcmp(m, "gpg")) return ".gpg";
+    if (!strcmp(m, "auto") && strcmp(f->name, "hc") && strcmp(f->name, "zip") && strcmp(f->name, "7z") && strcmp(f->name, "rar"))
+        return ".hce";
+    return "";
+}
+
+/* replaces the format/wrapper extension of a file name with the current ones */
+static char *with_current_ext(App *a, const char *name)
+{
+    char *base = g_strdup(name);
+    size_t n = strlen(base);
+    if ((n > 4 && !g_ascii_strcasecmp(base + n - 4, ".hce")) || (n > 4 && !g_ascii_strcasecmp(base + n - 4, ".gpg"))) base[n -= 4] = 0;
+    const helc_format_info *old = helc_format_for_filename(base);
+    if (old && n > strlen(old->ext)) base[n - strlen(old->ext)] = 0;
+    const helc_format_info *f = cur_format(a);
+    char *r = g_strdup_printf("%s%s%s", base, f ? f->ext : ".hc", wrapper_suffix(a));
+    g_free(base);
+    return r;
+}
+
+static void refresh_output_name(App *a)
+{
+    const char *cur = gtk_entry_get_text(GTK_ENTRY(a->out_entry));
+    if (!*cur) return;
+    char *n = with_current_ext(a, cur);
+    gtk_entry_set_text(GTK_ENTRY(a->out_entry), n);
+    g_free(n);
+}
 
 /* ------------------------------------------------------------------ */
 static void set_busy(App *a, gboolean busy)
@@ -236,7 +287,9 @@ static void add_input(App *a, const char *path)
     if (!*gtk_entry_get_text(GTK_ENTRY(a->out_entry))) {
         char *base = g_path_get_basename(path);
         char *dir = g_path_get_dirname(path);
-        char *out = g_strdup_printf("%s/%s.hc", dir, base);
+        char *stem = g_strdup_printf("%s/%s", dir, base);
+        char *out = with_current_ext(a, stem);
+        g_free(stem);
         gtk_entry_set_text(GTK_ENTRY(a->out_entry), out);
         g_free(base); g_free(dir); g_free(out);
     }
@@ -298,17 +351,44 @@ static void on_algo_changed(GtkComboBox *c, gpointer data)
 {
     App *a = data;
     helc_algo al = algo_ids[gtk_combo_box_get_active(c) < 0 ? 0 : gtk_combo_box_get_active(c)];
-    int lo = 1, hi = 9, def = 6;
-    if (al == HELC_ALGO_ZSTD) { hi = 22; def = 3; }
-    else if (al == HELC_ALGO_BZIP2) def = 9;
-    gtk_spin_button_set_range(GTK_SPIN_BUTTON(a->level), lo, hi);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->level), def);
+    int hi = al == HELC_ALGO_ZSTD ? 22 : 9;
+    gtk_spin_button_set_range(GTK_SPIN_BUTTON(a->level), 0, hi);          /* 0 = default level */
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->level), 0);
     gtk_widget_set_sensitive(a->level, al != HELC_ALGO_STORE);
 }
 
 static void on_enc_toggled(GtkToggleButton *t, gpointer data)
 {
-    gtk_widget_set_visible(((App *)data)->pw_box, gtk_toggle_button_get_active(t));
+    App *a = data;
+    gboolean on = gtk_toggle_button_get_active(t);
+    gtk_widget_set_visible(a->pw_box, on);
+    gtk_widget_set_visible(gtk_widget_get_parent(a->encm), on);
+    refresh_output_name(a);
+}
+
+static void on_encm_changed(GtkComboBox *c, gpointer data) { refresh_output_name(data); }
+
+/* the format decides which encryption methods exist and whether the algorithm is selectable */
+static void on_format_changed(GtkComboBox *c, gpointer data)
+{
+    App *a = data;
+    const helc_format_info *f = cur_format(a);
+    if (!f) return;
+    g_signal_handlers_block_by_func(a->encm, on_encm_changed, a);
+    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(a->encm));
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(a->encm), "auto", tr(T_G_DEFAULT));
+    for (int i = 0; i < helc_encryption_count(); i++) {
+        const helc_encryption_info *e = helc_encryption_at(i);
+        if ((f->encryption & e->flag) && e->available && e->flag != HELC_ENC_NATIVE)
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(a->encm), e->name, e->name);
+    }
+    gtk_combo_box_set_active(GTK_COMBO_BOX(a->encm), 0);
+    g_signal_handlers_unblock_by_func(a->encm, on_encm_changed, a);
+    gtk_widget_set_sensitive(a->algo, !f->fixed_codec);
+    gtk_widget_set_sensitive(a->level, TRUE);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(a->algo), 0);
+    gtk_widget_set_tooltip_text(a->fmt, f->description);
+    refresh_output_name(a);
 }
 
 static void on_start_compress(GtkButton *b, gpointer data)
@@ -337,7 +417,13 @@ static void on_start_compress(GtkButton *b, gpointer data)
     j->output = g_strdup(out);
     helc_options_init(&j->o);
     int idx = gtk_combo_box_get_active(GTK_COMBO_BOX(a->algo));
-    j->o.algo = algo_ids[idx < 0 ? 0 : idx];
+    const helc_format_info *fi = cur_format(a);
+    j->o.algo = (fi && fi->fixed_codec) || idx < 0 ? HELC_ALGO_AUTO : algo_ids[idx];
+    if (fi) j->o.format = fi->name;
+    if (enc) {
+        const char *m = gtk_combo_box_get_active_id(GTK_COMBO_BOX(a->encm));
+        j->o.encryption = (m && strcmp(m, "auto")) ? m : NULL;
+    }
     j->o.level = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(a->level));
     j->o.threads = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(a->threads));
     j->o.overwrite = 1;                             /* the save dialog already asked */
@@ -467,10 +553,23 @@ static GtkWidget *build_compress_page(App *a)
     gtk_box_pack_start(GTK_BOX(page), sw, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(page), gtk_label_new(tr(T_G_DROP)), FALSE, FALSE, 0);
 
+    a->fmt = gtk_combo_box_text_new();
+    a->fmts = g_ptr_array_new();
+    for (int i = 0; i < helc_format_count(); i++) {
+        const helc_format_info *f = helc_format_at(i);
+        if (!f->available) continue;
+        char *label = g_strdup_printf("%s  (%s)", f->name, f->ext);
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(a->fmt), label);
+        g_free(label);
+        g_ptr_array_add(a->fmts, (gpointer)f);
+    }
+    gtk_box_pack_start(GTK_BOX(page), label_row(tr(T_G_FORMAT), a->fmt), FALSE, FALSE, 0);
+
     a->algo = gtk_combo_box_text_new();
-    static const char *names[] = { "zstd (fast, default)", "xz (smallest)", "deflate", "bzip2", "store" };
-    for (int i = 0; i < 5; i++) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(a->algo), names[i]);
-    a->level = gtk_spin_button_new_with_range(1, 22, 1);
+    static const char *names[] = { NULL, "zstd (fast)", "xz / lzma2 (smallest)", "deflate", "bzip2", "store", "lzma (7z)", "ppmd (7z)" };
+    for (int i = 0; i < N_ALGOS; i++)
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(a->algo), names[i] ? names[i] : tr(T_G_DEFAULT));
+    a->level = gtk_spin_button_new_with_range(0, 22, 1);
     a->threads = gtk_spin_button_new_with_range(0, 64, 1);
     g_signal_connect(a->algo, "changed", G_CALLBACK(on_algo_changed), a);
     gtk_combo_box_set_active(GTK_COMBO_BOX(a->algo), 0);
@@ -481,6 +580,9 @@ static GtkWidget *build_compress_page(App *a)
     a->enc = gtk_check_button_new_with_label(tr(T_G_ENCRYPT));
     g_signal_connect(a->enc, "toggled", G_CALLBACK(on_enc_toggled), a);
     gtk_box_pack_start(GTK_BOX(page), a->enc, FALSE, FALSE, 0);
+    a->encm = gtk_combo_box_text_new();
+    g_signal_connect(a->encm, "changed", G_CALLBACK(on_encm_changed), a);
+    gtk_box_pack_start(GTK_BOX(page), label_row(tr(T_G_ENC_METHOD), a->encm), FALSE, FALSE, 0);
     a->pw_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     a->pw1 = gtk_entry_new();
     a->pw2 = gtk_entry_new();
@@ -509,6 +611,8 @@ static GtkWidget *build_compress_page(App *a)
     gtk_box_pack_start(GTK_BOX(page), a->c_bar, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(page), a->c_status, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(page), brow, FALSE, FALSE, 0);
+    g_signal_connect(a->fmt, "changed", G_CALLBACK(on_format_changed), a);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(a->fmt), 0);          /* hc first */
     return page;
 }
 
@@ -570,7 +674,9 @@ static GtkWidget *build_extract_page(App *a)
 
 static int looks_like_archive(const char *p)
 {
-    static const char *const ext[] = { ".hc", ".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".zst", ".iso", NULL };
+    static const char *const ext[] = { ".hc", ".hce", ".gpg", ".br", ".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz",
+                                       ".zst", ".iso", ".lz4", ".lzma", ".squashfs", ".cpio", NULL };
+    if (helc_format_for_filename(p)) return 1;
     size_t n = strlen(p);
     for (int i = 0; ext[i]; i++) {
         size_t e = strlen(ext[i]);
@@ -609,6 +715,7 @@ int main(int argc, char **argv)
 
     gtk_widget_show_all(a->win);
     gtk_widget_hide(a->pw_box);
+    gtk_widget_hide(gtk_widget_get_parent(a->encm));
     gtk_widget_hide(a->x_pw_row);
     set_busy(a, FALSE);
 

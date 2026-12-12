@@ -2,12 +2,12 @@
 Type=Application
 Name=Helwan Compress
 Name[ar]=هيل كومبرس
-Comment=Fast, safe archiver with strong encryption
-Comment[ar]=أداة أرشفة سريعة وآمنة مع تشفير قوي
+Comment=Create and open every archive format, with strong encryption
+Comment[ar]=إنشاء وفتح كل صيغ الأرشفة مع تشفير قوي
 Exec=hel-gui %F
 Icon=hel-compress
 Terminal=false
 Categories=Utility;Archiving;Compression;GTK;
-Keywords=zip;archive;compress;extract;7z;tar;encrypt;ضغط;أرشيف;
-MimeType=application/x-helwan-compress;application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;
+Keywords=zip;archive;compress;extract;7z;rar;tar;gzip;xz;zstd;encrypt;gpg;ضغط;أرشيف;تشفير;
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-tar;application/x-ustar;application/gzip;application/x-bzip2;application/x-bzip1;application/x-bzip3;application/x-xz;application/x-lzma;application/x-lzip;application/x-lzop;application/x-lz4;application/x-lrzip;application/zstd;application/x-compress;application/x-tarz;application/x-compressed-tar;application/x-bzip2-compressed-tar;application/x-bzip1-compressed-tar;application/x-bzip3-compressed-tar;application/x-xz-compressed-tar;application/x-lzma-compressed-tar;application/x-lzip-compressed-tar;application/x-lz4-compressed-tar;application/x-lrzip-compressed-tar;application/x-zstd-compressed-tar;application/x-cpio;application/x-cpio-compressed;application/x-archive;application/x-shar;application/x-xar;application/vnd.ms-cab-compressed;application/x-arj;application/x-lha;application/x-alz;application/x-ace;application/x-zoo;application/x-stuffit;application/x-stuffitx;application/x-dar;application/x-zpaq;application/vnd.squashfs;application/x-sv4cpio;application/x-bcpio;application/x-compressed-iso;application/x-helwan-compress;application/x-helwan-encrypted;application/x-brotli;application/x-brotli-compressed-tar;application/x-lzop-compressed-tar;application/x-compress-cpio;application/pgp-encrypted;
 StartupNotify=true

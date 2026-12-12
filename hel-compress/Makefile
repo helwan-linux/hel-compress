@@ -22,8 +22,9 @@ HAVE_GTK := $(shell pkg-config --exists gtk+-3.0 && echo yes)
 GTK_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 2>/dev/null)
 GTK_LIBS   := $(shell pkg-config --libs gtk+-3.0 2>/dev/null)
 
+ICON_SIZES := 16 22 24 32 48 64 96 128 256 512
 BUILD := build
-LIB_SRC := util codec format fsx pipeline create extract foreign
+LIB_SRC := util codec format fsx pipeline create extract foreign formats writer seal ext
 LIB_OBJ := $(LIB_SRC:%=$(BUILD)/%.o)
 CLI_OBJ := $(BUILD)/main.o $(BUILD)/lang_manager.o $(BUILD)/utils.o $(BUILD)/i18n.o
 GUI_OBJ := $(BUILD)/gui.o $(BUILD)/i18n.o $(BUILD)/utils.o
@@ -39,7 +40,7 @@ all: $(TARGETS)
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(BUILD)/%.o: src/%.c src/internal.h include/helc.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/internal.h src/i18n.h src/lang_manager.h include/helc.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CORE_CFLAGS) -c $< -o $@
 
 $(BUILD)/gui.o: src/gui.c include/helc.h src/i18n.h | $(BUILD)
@@ -61,6 +62,7 @@ test: $(BUILD)/test_main $(BUILD)/hel-compress
 	$(BUILD)/test_main
 	sh tests/cli_test.sh $(BUILD)/hel-compress
 	sh tests/fm_test.sh $(BUILD)/hel-compress integration/hel-fm-action
+	sh tests/formats_test.sh $(BUILD)/hel-compress
 
 # sanitizer builds: make sanitize SAN=address,undefined  (or SAN=thread)
 SAN ?= address,undefined
@@ -74,9 +76,12 @@ install: all
 	if [ -f $(BUILD)/hel-gui ]; then \
 	  install -Dm755 $(BUILD)/hel-gui $(DESTDIR)$(BINDIR)/hel-gui; \
 	  install -Dm644 hel-compress.desktop $(DESTDIR)$(DATADIR)/applications/hel-compress.desktop; \
-	  install -Dm644 hel-compress.xml $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml; \
-	  install -Dm644 icons/hel-compress.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/hel-compress.png; \
 	fi
+	# one icon for every archive type: the MIME override maps each archive type to the hel-compress icon
+	install -Dm644 hel-compress.xml $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml
+	for s in $(ICON_SIZES); do \
+	  install -Dm644 icons/hicolor/$${s}x$${s}/hel-compress.png $(DESTDIR)$(DATADIR)/icons/hicolor/$${s}x$${s}/apps/hel-compress.png; \
+	done
 	install -Dm755 integration/hel-fm-action $(DESTDIR)$(BINDIR)/hel-fm-action
 	for f in integration/nemo/*.nemo_action; do \
 	  install -Dm644 $$f $(DESTDIR)$(DATADIR)/nemo/actions/$$(basename $$f); \
@@ -87,7 +92,7 @@ ifeq ($(DESTDIR),)
 	-update-mime-database $(DATADIR)/mime 2>/dev/null
 	-update-desktop-database -q $(DATADIR)/applications 2>/dev/null
 	-gtk-update-icon-cache -q -t -f $(DATADIR)/icons/hicolor 2>/dev/null
-	@echo "Restart Nemo to see the new context-menu entries:  nemo -q"
+	@echo "Restart Nemo to see the new context-menu entries and icons:  nemo -q"
 endif
 
 uninstall:
@@ -95,7 +100,7 @@ uninstall:
 	      $(DESTDIR)$(DATADIR)/nemo/actions/hel-compress-*.nemo_action \
 	      $(DESTDIR)$(DATADIR)/applications/hel-compress.desktop \
 	      $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml \
-	      $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/hel-compress.png \
+	      $(foreach s,$(ICON_SIZES),$(DESTDIR)$(DATADIR)/icons/hicolor/$(s)x$(s)/apps/hel-compress.png) \
 	      $(DESTDIR)$(PREFIX)/include/helc.h
 
 clean:

@@ -86,7 +86,9 @@ static const struct { const char *name; helc_algo a; } algo_names[] = {
     { "zstd", HELC_ALGO_ZSTD },     { "zstandard", HELC_ALGO_ZSTD },
     { "deflate", HELC_ALGO_DEFLATE }, { "zlib", HELC_ALGO_DEFLATE },
     { "bzip2", HELC_ALGO_BZIP2 },   { "bz2", HELC_ALGO_BZIP2 },
-    { "xz", HELC_ALGO_XZ },         { "lzma", HELC_ALGO_XZ },
+    { "xz", HELC_ALGO_XZ },         { "lzma2", HELC_ALGO_XZ },
+    { "lzma", HELC_ALGO_LZMA },     { "lzma1", HELC_ALGO_LZMA },
+    { "ppmd", HELC_ALGO_PPMD },     { "auto", HELC_ALGO_AUTO },
 };
 
 const char *helc_algo_name(helc_algo a)
@@ -97,6 +99,9 @@ const char *helc_algo_name(helc_algo a)
     case HELC_ALGO_DEFLATE: return "deflate";
     case HELC_ALGO_BZIP2:   return "bzip2";
     case HELC_ALGO_XZ:      return "xz";
+    case HELC_ALGO_LZMA:    return "lzma";
+    case HELC_ALGO_PPMD:    return "ppmd";
+    case HELC_ALGO_AUTO:    return "auto";
     }
     return "?";
 }
@@ -160,4 +165,21 @@ uint64_t helc_now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* libarchive and the external tools convert file names through the locale; in a "C"
+ * locale non-ASCII (Arabic...) names would be lost, so make sure LC_CTYPE is UTF-8. */
+#include <langinfo.h>
+#include <locale.h>
+#include <strings.h>
+int helc_codeset_is_utf8(void)
+{
+    const char *cs = nl_langinfo(CODESET);
+    return cs && (!strcasecmp(cs, "UTF-8") || !strcasecmp(cs, "UTF8"));
+}
+
+void helc_utf8_locale(void)
+{
+    if (helc_codeset_is_utf8()) return;
+    if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
 }

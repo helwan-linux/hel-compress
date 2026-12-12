@@ -12,10 +12,24 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* 1 if the file is wrapped in a compression filter (gzip, xz, zstd, ...): only then is it
+ * safe to treat it as a single compressed file, otherwise every text file would "open". */
+static int has_filter(const char *path)
+{
+    struct archive *a = archive_read_new();
+    if (!a) return 0;
+    archive_read_support_filter_all(a);
+    archive_read_open_filename(a, path, 64 * 1024);     /* "no formats registered" is expected: only the filters matter */
+    int ok = archive_filter_count(a) > 1;
+    archive_read_free(a);
+    return ok;
+}
+
 static struct archive *open_reader(const char *path, const char *password)
 {
     struct archive *a = archive_read_new();
     if (!a) return NULL;
+    if (has_filter(path)) archive_read_support_format_raw(a);
     /* Explicit list instead of support_format_all(): that also enables "mtree", whose
      * detector accepts any one-word text file (e.g. /etc/hostname) as an archive. */
     archive_read_support_format_tar(a);
@@ -67,6 +81,7 @@ static helc_status map_error(struct archive *a, helc_options *o, helc_status dfl
 helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
                         helc_options *o, helc_list_cb cb, void *user, helc_stats *st)
 {
+    helc_utf8_locale();
     struct stat zst;
     if (stat(path, &zst) == 0 && zst.st_size == 0)
         return fail(o, HELC_ERR_FORMAT, "%s: file is empty", path);
@@ -103,8 +118,21 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
         if (r == ARCHIVE_EOF) break;
         if (r < ARCHIVE_WARN) { rc = map_error(a, o, HELC_ERR_CORRUPT); goto out; }
 
-        const char *p = archive_entry_pathname(e);
+        const char *p = archive_entry_pathname_utf8(e);
+        if (!p) p = archive_entry_pathname(e);
+        char rawname[1024];
+        if (archive_format(a) == ARCHIVE_FORMAT_RAW) {
+            /* "report.txt.gz" -> "report.txt" */
+            const char *b = strrchr(path, '/');
+            b = b ? b + 1 : path;
+            snprintf(rawname, sizeof rawname, "%s", b);
+            char *dot = strrchr(rawname, '.');
+            if (dot && dot != rawname) *dot = 0;
+            else snprintf(rawname, sizeof rawname, "data");
+            p = rawname;
+        }
         if (!p || !*p) { rc = fail(o, HELC_ERR_CORRUPT, "entry without a name"); goto out; }
+        if (!strcmp(p, ".") || !strcmp(p, "./")) continue;          /* root of an iso / cpio */
         mode_t ft = archive_entry_filetype(e);
         int64_t size = archive_entry_size_is_set(e) ? (int64_t)archive_entry_size(e) : 0;
         if (size < 0) size = 0;
@@ -117,7 +145,7 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
             he.mode = archive_entry_perm(e);
             he.mtime = archive_entry_mtime(e);
             he.size = (ft == AE_IFREG) ? (uint64_t)size : 0;
-            he.link = ft == AE_IFLNK ? archive_entry_symlink(e) : NULL;
+            he.link = ft == AE_IFLNK ? (archive_entry_symlink_utf8(e) ? archive_entry_symlink_utf8(e) : archive_entry_symlink(e)) : NULL;
             if (ft == AE_IFREG) { st->files++; st->raw_bytes += he.size; }
             else if (ft == AE_IFDIR) st->dirs++;
             else if (ft == AE_IFLNK) st->symlinks++;
@@ -145,7 +173,8 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
             }
             st->dirs++;
         } else if (ft == AE_IFLNK) {
-            const char *target = archive_entry_symlink(e);
+            const char *target = archive_entry_symlink_utf8(e);
+            if (!target) target = archive_entry_symlink(e);
             if (!target || !*target) { st->skipped++; continue; }
             if (fs) {
                 int k = fsx_symlink(fs, p, target);

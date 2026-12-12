@@ -5,6 +5,7 @@
 #include "internal.h"
 
 #include <dirent.h>
+#include <strings.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -384,7 +385,14 @@ helc_status helc_create(const char *const *inputs, int n_inputs, const char *out
 
     if (!inputs || n_inputs < 1 || !output || !*output)
         return fail(o, HELC_ERR_INVALID_ARG, "nothing to archive");
-    if ((int)o->algo < 0 || o->algo > HELC_ALGO_XZ)
+    if (o->format && *o->format) {
+        const fmt_t *f = fmt_lookup(o->format);
+        if (!f) return fail(o, HELC_ERR_INVALID_ARG, "unknown format '%s'", o->format);
+        if (f->impl != IMPL_NATIVE) return writer_create(f, inputs, n_inputs, output, o, stats);
+    }
+    if (o->encryption && *o->encryption && strcasecmp(o->encryption, "auto") && strcasecmp(o->encryption, "native"))
+        return fail(o, HELC_ERR_INVALID_ARG, "encryption method '%s' cannot be used with format hc", o->encryption);
+    if (o->algo != HELC_ALGO_AUTO && ((int)o->algo < 0 || o->algo > HELC_ALGO_XZ))
         return fail(o, HELC_ERR_INVALID_ARG, "unknown algorithm");
     if (o->password && !*o->password)
         return fail(o, HELC_ERR_INVALID_ARG, "empty password");
@@ -414,8 +422,8 @@ helc_status helc_create(const char *const *inputs, int n_inputs, const char *out
     cctx c;
     memset(&c, 0, sizeof c);
     c.o = o;
-    c.algo = o->algo;
-    c.level = codec_clamp_level(o->algo, o->level);
+    c.algo = o->algo == HELC_ALGO_AUTO ? HELC_ALGO_ZSTD : (int)o->algo;
+    c.level = codec_clamp_level(c.algo, o->level);
     c.chunk = chunk;
     c.smart = o->smart_store;
     c.solid = o->solid;

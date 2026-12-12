@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define HELC_VERSION_STRING "2.0.0"
+#define HELC_VERSION_STRING "2.1.0"
 
 typedef enum {
     HELC_OK = 0,
@@ -36,11 +36,14 @@ typedef enum {
 } helc_status;
 
 typedef enum {
+    HELC_ALGO_AUTO    = -1,    /* use the default of the chosen format         */
     HELC_ALGO_STORE   = 0,
     HELC_ALGO_ZSTD    = 1,
     HELC_ALGO_DEFLATE = 2,
     HELC_ALGO_BZIP2   = 3,
-    HELC_ALGO_XZ      = 4
+    HELC_ALGO_XZ      = 4,     /* .hc: xz;  7z: LZMA2                          */
+    HELC_ALGO_LZMA    = 5,     /* 7z only: LZMA1                               */
+    HELC_ALGO_PPMD    = 6      /* 7z only: PPMd                                */
 } helc_algo;
 
 typedef enum {
@@ -71,6 +74,10 @@ typedef struct {
     /* encryption (create) / decryption (extract, list, test) */
     const char *password;    /* NULL = none                                */
     helc_kdf    kdf;
+    /* output format / encryption method (create). NULL = "hc" / "auto".
+     * See helc_format_at() for the list and helc_encryption_at() for methods. */
+    const char *format;      /* "hc", "zip", "7z", "tar.zst", "gz", "rar", ...  */
+    const char *encryption;  /* "auto", "aes256", "aes128", "zipcrypt", "seal", "gpg" */
     /* extraction */
     int       overwrite;     /* 1 = replace existing files / output archive */
     uint64_t  max_bytes;     /* 0 = unlimited; abort if output grows beyond */
@@ -104,7 +111,7 @@ typedef int (*helc_list_cb)(const helc_entry *e, void *user);
 
 typedef struct {
     int      is_native;      /* 1 = .hc archive, 0 = foreign (zip/tar/7z/...) */
-    int      encrypted;      /* only known for native archives              */
+    int      encrypted;      /* known for native archives and .hce/.gpg wrappers */
     uint32_t version;
     uint32_t chunk_size;
 } helc_info;
@@ -114,11 +121,51 @@ const char *helc_strerror(helc_status s);
 const char *helc_algo_name(helc_algo a);
 int         helc_algo_from_name(const char *name, helc_algo *out); /* 0 on success */
 
-/* Create a native .hc archive from files/directories. */
+/* ------------------------------------------------------------------ */
+/* Formats and encryption methods                                      */
+/* ------------------------------------------------------------------ */
+typedef enum {
+    HELC_ENC_NATIVE   = 1u << 0,   /* .hc: Argon2id + XChaCha20-Poly1305, names hidden       */
+    HELC_ENC_ZIPCRYPT = 1u << 1,   /* legacy zip password (weak, but opens everywhere)       */
+    HELC_ENC_AES128   = 1u << 2,   /* WinZip AES-128 (zip)                                   */
+    HELC_ENC_AES256   = 1u << 3,   /* zip: WinZip AES-256; 7z/rar: AES-256 + encrypted names */
+    HELC_ENC_SEAL     = 1u << 4,   /* any format: wrapped in a .hce file (same crypto as .hc)*/
+    HELC_ENC_GPG      = 1u << 5    /* any format: OpenPGP symmetric AES-256 via gpg(1)       */
+} helc_enc_flag;
+
+typedef struct {
+    const char *name;         /* "tar.zst"                                              */
+    const char *ext;          /* ".tar.zst"                                             */
+    const char *description;
+    unsigned    encryption;   /* mask of HELC_ENC_* this format can be combined with    */
+    int         fixed_codec;  /* 1 = the compression is part of the format (-a n/a)     */
+    int         available;    /* 1 = can be created right now on this system            */
+    const char *requires;     /* external program needed, or NULL                       */
+} helc_format_info;
+
+typedef struct {
+    const char *name;         /* "aes256"                                               */
+    const char *description;
+    unsigned    flag;         /* HELC_ENC_*                                             */
+    int         available;
+    const char *requires;
+} helc_encryption_info;
+
+int  helc_format_count(void);
+const helc_format_info *helc_format_at(int index);
+/* By name ("tar.gz"), alias ("tgz") or extension (".tgz"); NULL if unknown. */
+const helc_format_info *helc_format_find(const char *name);
+/* Longest matching extension of a file name ("a.tar.gz" -> tar.gz); NULL if unknown. */
+const helc_format_info *helc_format_for_filename(const char *path);
+int  helc_encryption_count(void);
+const helc_encryption_info *helc_encryption_at(int index);
+
+/* Create an archive. The format is o->format (default: native .hc). */
 helc_status helc_create(const char *const *inputs, int n_inputs, const char *output,
                         helc_options *o, helc_stats *st);
 
-/* Extract any supported archive (.hc natively; zip/tar/7z/rar/... via libarchive). */
+/* Extract any supported archive (.hc natively; zip/tar/7z/rar/... via libarchive;
+ * .hce and .gpg wrappers are decrypted first). */
 helc_status helc_extract(const char *archive, const char *outdir,
                          helc_options *o, helc_stats *st);
 

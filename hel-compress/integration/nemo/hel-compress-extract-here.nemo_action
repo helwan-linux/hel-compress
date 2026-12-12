@@ -6,6 +6,6 @@ Comment[ar]=استخراج الأرشيفات المحددة في نفس الم�
 Exec=hel-fm-action extract-here %F
 Icon-Name=hel-compress
 Selection=any
-Extensions=hc;zip;7z;rar;tar;gz;tgz;bz2;tbz2;xz;txz;zst;iso;cpio;
+Extensions=hc;hce;gpg;zip;7z;rar;tar;gz;tgz;bz2;tbz2;tbz;xz;txz;lzma;tlz;lz;lz4;lzo;zst;tzst;Z;br;cpio;squashfs;sfs;xar;iso;cab;arj;lha;lzh;
 Quote=double
 Dependencies=hel-compress;hel-fm-action;

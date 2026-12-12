@@ -1,12 +1,228 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Helwan Compress: one icon for every archive / compressed file type.
+     Merged by update-mime-database with the system definitions; the file name sorts after
+     freedesktop.org.xml so the <icon> below wins. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/zip">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-7z-compressed">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/vnd.rar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-tar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-ustar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/gzip">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-bzip2">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-bzip1">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-bzip3">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-xz">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-lzma">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-lzip">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-lzop">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-lz4">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-lrzip">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/zstd">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-compress">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-tarz">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tar.Z"/>
+    <glob pattern="*.taz"/>
+  </mime-type>
+  <mime-type type="application/x-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tgz"/>
+    <glob pattern="*.tar.gz"/>
+    <glob pattern="*.taz"/>
+  </mime-type>
+  <mime-type type="application/x-bzip2-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tbz2"/>
+    <glob pattern="*.tbz"/>
+    <glob pattern="*.tb2"/>
+    <glob pattern="*.tar.bz2"/>
+  </mime-type>
+  <mime-type type="application/x-bzip1-compressed-tar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-bzip3-compressed-tar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-xz-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.txz"/>
+    <glob pattern="*.tar.xz"/>
+  </mime-type>
+  <mime-type type="application/x-lzma-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tlz"/>
+    <glob pattern="*.tar.lzma"/>
+  </mime-type>
+  <mime-type type="application/x-lzip-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tar.lz"/>
+  </mime-type>
+  <mime-type type="application/x-lz4-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tlz4"/>
+    <glob pattern="*.tar.lz4"/>
+  </mime-type>
+  <mime-type type="application/x-lrzip-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tlrz"/>
+    <glob pattern="*.tar.lrz"/>
+  </mime-type>
+  <mime-type type="application/x-zstd-compressed-tar">
+    <icon name="hel-compress"/>
+    <glob pattern="*.tzst"/>
+    <glob pattern="*.tar.zst"/>
+    <glob pattern="*.tar.zstd"/>
+  </mime-type>
+  <mime-type type="application/x-cpio">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-cpio-compressed">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-archive">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-shar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-xar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/vnd.ms-cab-compressed">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-arj">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-lha">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-alz">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-ace">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-zoo">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-stuffit">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-stuffitx">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-dar">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-zpaq">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/vnd.squashfs">
+    <icon name="hel-compress"/>
+    <glob pattern="*.squashfs"/>
+    <glob pattern="*.sfs"/>
+  </mime-type>
+  <mime-type type="application/x-sv4cpio">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-bcpio">
+    <icon name="hel-compress"/>
+  </mime-type>
+  <mime-type type="application/x-compressed-iso">
+    <icon name="hel-compress"/>
+  </mime-type>
   <mime-type type="application/x-helwan-compress">
     <comment>Helwan Compress archive</comment>
     <comment xml:lang="ar">أرشيف هيل كومبرس</comment>
     <icon name="hel-compress"/>
-    <magic priority="80">
-      <match type="string" value="\x89HELC\r\n\x1a" offset="0"/>
-    </magic>
+    <generic-icon name="package-x-generic"/>
+    <magic priority="80"><match type="string" value="\x89HELC\r\n\x1a" offset="0"/></magic>
     <glob pattern="*.hc"/>
+  </mime-type>
+  <mime-type type="application/x-helwan-encrypted">
+    <comment>Helwan encrypted archive</comment>
+    <comment xml:lang="ar">أرشيف مشفّر من هيل كومبرس</comment>
+    <icon name="hel-compress"/>
+    <generic-icon name="package-x-generic"/>
+    <magic priority="80"><match type="string" value="\x89HELE\r\n\x1a" offset="0"/></magic>
+    <glob pattern="*.hce"/>
+  </mime-type>
+  <mime-type type="application/x-brotli">
+    <comment>Brotli compressed file</comment>
+    <comment xml:lang="ar">ملف مضغوط بـ Brotli</comment>
+    <icon name="hel-compress"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.br"/>
+  </mime-type>
+  <mime-type type="application/x-brotli-compressed-tar">
+    <comment>Tar archive (Brotli compressed)</comment>
+    <comment xml:lang="ar">أرشيف tar مضغوط بـ Brotli</comment>
+    <icon name="hel-compress"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.tar.br"/>
+    <glob pattern="*.tbr"/>
+  </mime-type>
+  <mime-type type="application/x-lzop-compressed-tar">
+    <comment>Tar archive (lzop compressed)</comment>
+    <comment xml:lang="ar">أرشيف tar مضغوط بـ lzop</comment>
+    <icon name="hel-compress"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.tar.lzo"/>
+    <glob pattern="*.tzo"/>
+  </mime-type>
+  <mime-type type="application/x-compress-cpio">
+    <comment>cpio archive (compressed)</comment>
+    <comment xml:lang="ar">أرشيف cpio مضغوط</comment>
+    <icon name="hel-compress"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.cpio.gz"/>
+    <glob pattern="*.cpio.xz"/>
+    <glob pattern="*.cpio.zst"/>
+    <glob pattern="*.cpio.bz2"/>
+    <glob pattern="*.cpio.lz4"/>
+  </mime-type>
+  <mime-type type="application/pgp-encrypted">
+    <comment>PGP/GPG encrypted file</comment>
+    <comment xml:lang="ar">ملف مشفّر بـ PGP/GPG</comment>
+    <icon name="hel-compress"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.gpg"/>
+    <glob pattern="*.pgp"/>
   </mime-type>
 </mime-info>

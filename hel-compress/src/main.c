@@ -6,6 +6,7 @@
 #include "utils.h"
 
 #include <errno.h>
+#include <strings.h>
 #include <getopt.h>
 #include <locale.h>
 #include <signal.h>
@@ -123,7 +124,8 @@ static int usage_error(const char *fmt, const char *arg)
 /* ------------------------------------------------------------------ */
 typedef struct {
     command_t cmd;
-    const char *output, *dir, *pwfile;
+    const char *output, *dir, *pwfile, *format, *encryption;
+    int algo_given;
     int pwstdin, encrypt, force, no_smart, no_solid, noprompt;
     helc_algo algo;
     int level, threads;
@@ -177,7 +179,8 @@ static int ask_password(int confirm)
 static void apply_common(const cli_t *c, helc_options *o)
 {
     helc_options_init(o);
-    o->algo = c->algo;
+    o->algo = c->algo_given ? c->algo : HELC_ALGO_AUTO;
+    o->encryption = c->encryption;
     o->level = c->level;
     o->threads = c->threads;
     o->chunk_size = (uint32_t)c->chunk;
@@ -189,6 +192,22 @@ static void apply_common(const cli_t *c, helc_options *o)
 }
 
 /* ------------------------------------------------------------------ */
+static int has_suffix(const char *s, const char *suf)
+{
+    size_t n = strlen(s), l = strlen(suf);
+    return n > l && !strcasecmp(s + n - l, suf);
+}
+
+/* "a.tar.zst.hce" -> format of "a.tar.zst" */
+static const helc_format_info *format_of_output(const char *out)
+{
+    char tmp[4096];
+    snprintf(tmp, sizeof tmp, "%s", out);
+    size_t n = strlen(tmp);
+    if (has_suffix(tmp, ".hce") || has_suffix(tmp, ".gpg")) tmp[n - 4] = 0;
+    return helc_format_for_filename(tmp);
+}
+
 static int cmd_compress(cli_t *c)
 {
     if (c->npos < 1) return usage_error("%s", tr(T_NEED_INPUT));
@@ -196,9 +215,21 @@ static int cmd_compress(cli_t *c)
     char outbuf[4096];
     const char *out = c->output;
     if (!out && nin >= 2) {
-        size_t l = strlen(c->pos[nin - 1]);
-        if (l > 3 && !strcmp(c->pos[nin - 1] + l - 3, ".hc")) { out = c->pos[nin - 1]; nin--; }
+        const char *last = c->pos[nin - 1];
+        struct stat ls;
+        size_t l = strlen(last);
+        int is_hc = l > 3 && !strcmp(last + l - 3, ".hc");
+        if (is_hc || (helc_format_for_filename(last) && lstat(last, &ls) != 0)) { out = last; nin--; }
     }
+    /* output format: -F, else the extension of the output name, else hc */
+    const helc_format_info *fi = NULL;
+    if (c->format) {
+        fi = helc_format_find(c->format);
+        if (!fi) return usage_error(tr(T_BAD_FORMAT), c->format);
+    } else if (out) {
+        fi = format_of_output(out);
+    }
+    if (!fi) fi = helc_format_find("hc");
     if (!out) {
         char tmp[4096];
         snprintf(tmp, sizeof tmp, "%s", c->pos[0]);
@@ -207,12 +238,37 @@ static int cmd_compress(cli_t *c)
         const char *base = strrchr(tmp, '/');
         base = base ? base + 1 : tmp;
         if (!*base || !strcmp(base, ".") || !strcmp(base, "..")) base = "archive";
-        snprintf(outbuf, sizeof outbuf, "%s.hc", base);
+        snprintf(outbuf, sizeof outbuf, "%s%s", base, fi->ext);
+        if (c->encrypt || c->encryption) {
+            const char *m = c->encryption ? c->encryption : "auto";
+            int native_enc = !strcmp(fi->name, "hc") || !strcmp(fi->name, "zip") || !strcmp(fi->name, "7z") || !strcmp(fi->name, "rar");
+            size_t room = sizeof outbuf - strlen(outbuf) - 1;
+            if (!strcasecmp(m, "seal") || (!strcasecmp(m, "auto") && !native_enc)) strncat(outbuf, ".hce", room);
+            else if (!strcasecmp(m, "gpg")) strncat(outbuf, ".gpg", room);
+        }
         out = outbuf;
     }
 
     helc_options o;
     apply_common(c, &o);
+    o.format = fi->name;
+    if (!fi->available) {
+        fprintf(stderr, "hel-compress: ");
+        fprintf(stderr, tr(T_FORMAT_MISSING), fi->name);
+        fputc('\n', stderr);
+        return EXIT_ERR;
+    }
+    if (c->encryption && !c->encrypt) c->encrypt = 1;
+    if (c->encrypt) {
+        const char *m = c->encryption ? c->encryption : "auto";
+        int native_enc = !strcmp(fi->name, "hc") || !strcmp(fi->name, "zip") || !strcmp(fi->name, "7z") || !strcmp(fi->name, "rar");
+        const char *want = !strcasecmp(m, "seal") || (!strcasecmp(m, "auto") && !native_enc) ? ".hce" : !strcasecmp(m, "gpg") ? ".gpg" : NULL;
+        if (want && !has_suffix(out, want) && strlen(out) + 5 < sizeof outbuf) {
+            if (out != outbuf) snprintf(outbuf, sizeof outbuf, "%s", out);
+            strcat(outbuf, want);
+            out = outbuf;
+        }
+    }
     if (c->encrypt) {
         int r = noninteractive_pw(c);
         if (r < 0) return EXIT_ERR;
@@ -224,7 +280,7 @@ static int cmd_compress(cli_t *c)
         pw_set = 1;
     }
     if (ui.verbose)
-        fprintf(stderr, "algo=%s level=%d threads=%d chunk=%llu%s\n", helc_algo_name(o.algo), o.level,
+        fprintf(stderr, "format=%s algo=%s level=%d threads=%d chunk=%llu%s\n", fi->name, helc_algo_name(o.algo), o.level,
                 o.threads, (unsigned long long)o.chunk_size, o.password ? " encrypted" : "");
 
     helc_stats st;
@@ -332,13 +388,35 @@ static int cmd_read(cli_t *c)
     return 0;
 }
 
+static void cmd_formats(void)
+{
+    static const struct { unsigned f; const char *n; } en[] = {
+        { HELC_ENC_NATIVE, "native" }, { HELC_ENC_AES256, "aes256" }, { HELC_ENC_AES128, "aes128" },
+        { HELC_ENC_ZIPCRYPT, "zipcrypt" }, { HELC_ENC_SEAL, "seal" }, { HELC_ENC_GPG, "gpg" } };
+    printf("%-10s %-11s %-3s %s\n", "FORMAT", "EXT", "OK", "DESCRIPTION");
+    for (int i = 0; i < helc_format_count(); i++) {
+        const helc_format_info *f = helc_format_at(i);
+        printf("%-10s %-11s %-3s %s\n", f->name, f->ext, f->available ? "yes" : "no", f->description);
+        if (!f->available && f->requires) printf("%-26s (needs the '%s' program)\n", "", f->requires);
+    }
+    printf("\n%s\n", tr(T_ENC_HEAD));
+    for (int i = 0; i < helc_encryption_count(); i++) {
+        const helc_encryption_info *e = helc_encryption_at(i);
+        printf("  %-9s %s%s\n", e->name, e->description, e->available ? "" : "  [gpg missing]");
+    }
+    printf("\n%s\n", tr(T_ENC_USAGE));
+    (void)en;
+}
+
 /* ------------------------------------------------------------------ */
-enum { OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD };
+enum { OPT_ENCRYPTION = 999, OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD };
 
 static const struct option long_opts[] = {
     { "output", required_argument, 0, 'o' },
     { "directory", required_argument, 0, 'C' },
     { "algo", required_argument, 0, 'a' },
+    { "format", required_argument, 0, 'F' },
+    { "encryption", required_argument, 0, OPT_ENCRYPTION },
     { "level", required_argument, 0, 'l' },
     { "threads", required_argument, 0, 'j' },
     { "chunk-size", required_argument, 0, OPT_CHUNK },
@@ -405,18 +483,22 @@ int main(int argc, char **argv)
     c.cmd = lm_command(argv[1]);
     if (c.cmd == CMD_HELP) { printf(tr(T_HELP), HELC_VERSION_STRING); return 0; }
     if (c.cmd == CMD_VERSION) { printf("hel-compress %s\n", HELC_VERSION_STRING); return 0; }
+    if (c.cmd == CMD_FORMATS) { cmd_formats(); return 0; }
     if (c.cmd == CMD_NONE) return usage_error(tr(T_UNKNOWN_CMD), argv[1]);
 
     int opt;
     optind = 1;
-    while ((opt = getopt_long(argc - 1, argv + 1, "o:C:a:l:j:efqvhV", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc - 1, argv + 1, "o:C:a:F:l:j:efqvhV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'o': c.output = optarg; break;
         case 'C': c.dir = optarg; break;
         case 'a':
             if (!strcasecmp(optarg, "gzip")) return usage_error("%s", tr(T_GZIP_NOTE));
             if (helc_algo_from_name(optarg, &c.algo) != 0) return usage_error(tr(T_BAD_ALGO), optarg);
+            c.algo_given = 1;
             break;
+        case 'F': c.format = optarg; break;
+        case OPT_ENCRYPTION: c.encryption = optarg; break;
         case 'l': if (parse_int("--level", optarg, &c.level)) return EXIT_USAGE; break;
         case 'j': if (parse_int("--threads", optarg, &c.threads)) return EXIT_USAGE; break;
         case OPT_CHUNK:

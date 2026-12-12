@@ -59,6 +59,8 @@ helc_status fail_errno(helc_options *o, helc_status s, const char *what, const c
 int  helc_path_is_safe(const char *path, size_t len);
 int  helc_has_compressed_ext(const char *path);
 int  helc_default_threads(void);
+int  helc_codeset_is_utf8(void);
+void helc_utf8_locale(void);
 uint64_t helc_now_ms(void);
 
 /* ------------------------------------------------------------------ */
@@ -189,8 +191,57 @@ void dirlist_free(dirlist_t *d);
 /* Foreign formats via libarchive (foreign.c)                          */
 /* ------------------------------------------------------------------ */
 typedef enum { FOREIGN_LIST, FOREIGN_EXTRACT, FOREIGN_TEST } foreign_mode;
+typedef foreign_mode foreign_mode_t;
 helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
                         helc_options *o, helc_list_cb cb, void *user, helc_stats *st);
 helc_status foreign_probe(const char *path);
+
+
+/* ------------------------------------------------------------------ */
+/* Format table (formats.c)                                            */
+/* ------------------------------------------------------------------ */
+typedef enum { IMPL_NATIVE, IMPL_LA, IMPL_RAW, IMPL_RAR, IMPL_SQFS, IMPL_BR, IMPL_TARBR } fmt_impl;
+typedef struct {
+    helc_format_info pub;
+    const char *aliases;     /* extra extensions, space separated, with dots */
+    fmt_impl    impl;
+    const char *base;        /* libarchive container: tar zip 7z cpio xar iso shar ar raw */
+    const char *filter;      /* libarchive filter: gzip bzip2 xz lzma zstd lz4 lzip lzop compress lrzip */
+    const char *prog;        /* external program needed (filter or whole format) */
+} fmt_t;
+const fmt_t *fmt_lookup(const char *name_or_ext);     /* internal view of helc_format_find */
+int          helc_encryption_resolve(const fmt_t *f, const char *name, int have_password, unsigned *flag);
+
+/* ------------------------------------------------------------------ */
+/* External programs (ext.c)                                           */
+/* ------------------------------------------------------------------ */
+char       *tool_find(const char *const *names);         /* malloc'd absolute path or NULL */
+int         tool_exists(const char *name);
+helc_status tool_run(const char *const *argv, const char *cwd, const char *stdin_data,
+                     helc_options *o, const char *label, char *err, size_t errcap, int *exit_code);
+/* gpg symmetric wrappers */
+helc_status gpg_encrypt(const char *in, const char *out, const char *pw, helc_options *o);
+helc_status gpg_decrypt_to_fd(const char *in, int out_fd, const char *pw, helc_options *o);
+/* encrypted 7z / rar through 7z(1) / unrar(1) */
+int         ext_archive_encrypted(const char *path);     /* 1 if libarchive cannot read it because of encryption */
+int         ext_is_7z_or_rar(const char *path);
+int         ext_is_squashfs(const char *path);
+helc_status br_decompress_to_fd(const char *in, int out_fd, helc_options *o);
+helc_status ext_run(foreign_mode_t mode, const char *path, const char *outdir, helc_options *o,
+                    helc_list_cb cb, void *user, helc_stats *st);
+int         anon_tmpfile(void);                          /* unlinked temp file, or -1 */
+
+/* ------------------------------------------------------------------ */
+/* .hce wrapper (seal.c)                                               */
+/* ------------------------------------------------------------------ */
+int         seal_is_sealed(const char *path);
+helc_status seal_encrypt(const char *in, const char *out, const char *pw, helc_kdf kdf, helc_options *o);
+helc_status seal_decrypt_to_fd(const char *in, int out_fd, const char *pw, helc_options *o);
+
+/* ------------------------------------------------------------------ */
+/* Non-native archive creation (writer.c)                              */
+/* ------------------------------------------------------------------ */
+helc_status writer_create(const fmt_t *f, const char *const *inputs, int n, const char *output,
+                          helc_options *o, helc_stats *st);
 
 #endif /* HELC_INTERNAL_H */

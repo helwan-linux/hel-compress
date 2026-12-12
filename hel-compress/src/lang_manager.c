@@ -27,6 +27,8 @@ static const struct { const char *word; command_t cmd; } words[] = {
     { "test", CMD_TEST }, { "t", CMD_TEST }, { "verify", CMD_TEST },
     { "اختبار", CMD_TEST }, { "فحص", CMD_TEST },
     { "probar", CMD_TEST }, { "测试", CMD_TEST }, { "測試", CMD_TEST }, { "tester", CMD_TEST }, { "testen", CMD_TEST },
+    /* formats */
+    { "formats", CMD_FORMATS }, { "--formats", CMD_FORMATS }, { "صيغ", CMD_FORMATS }, { "الصيغ", CMD_FORMATS },
     /* meta */
     { "help", CMD_HELP }, { "-h", CMD_HELP }, { "--help", CMD_HELP }, { "مساعدة", CMD_HELP },
     { "version", CMD_VERSION }, { "-V", CMD_VERSION }, { "--version", CMD_VERSION },
