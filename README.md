@@ -28,6 +28,24 @@ documented file format ([docs/FORMAT.md](hel-compress/docs/FORMAT.md)):
 **v2 archives are not compatible with v1** (v1 files had no header, so they cannot be
 identified reliably). v1 encryption was not secure; re-encrypt anything important.
 
+## New in 2.2: modify, volumes, recovery / الجديد في 2.2
+
+| Feature | Command |
+|---|---|
+| Add / replace files in an existing archive (any creatable format, encrypted too) | `hel-compress add a.zip file dir/` |
+| Remove entries (path, folder or glob) | `hel-compress rm a.tar.zst 'src/old' '*.tmp'` |
+| Multi-volume (`name.001`, `.002` ..., compatible with 7-Zip / `cat`) | `compress --split 100M`, `split f 100M`, `join f.001` |
+| Recovery record `name.hcr` (Reed-Solomon over GF(256): repairs damaged or missing blocks) | `compress --recovery 10`, `protect a.hc --recovery 15`, `repair a.hc` |
+| Selective extraction / listing | `extract a.zip -i 'src/sub' -i '*.md'` |
+| Per-file progress for 7z / rar / squashfs | automatic |
+| GUI: search inside the archive, extract selected, double-click to open a file, Modify menu (add, delete, recovery) | `hel-gui archive` |
+
+Notes / ملاحظات:
+- `add`/`rm` rebuild the archive next to the original and replace it only after the new one is complete. Ownership, hard links and xattrs are not preserved; single-stream formats (gz, xz, ...) cannot be modified; volume sets must be joined first.
+- A recovery record repairs up to `parity` damaged blocks (the archive is cut into up to 128 blocks; `--recovery 10` is about 10% of them). It is refreshed automatically after `add`/`rm`. For a split set, run `join` first, then `repair` the joined file.
+- Solid archives (hc, tar.*, 7z) still decompress sequentially: `-i` avoids writing the other files but must read through the data. Use `--no-solid` for faster single-file access.
+- 7z archives are built with the 7z program (multi-threaded) when it is installed; the xz block size defaults to 16 MiB.
+
 ## New in 2.1: every format, every encryption method, one icon
 
 **Create** (not just read) all of these - `hel-compress formats` lists them with what is available on your machine:
@@ -256,3 +274,6 @@ hel-compress extract ملف.zip                       # بيفتح zip وtar و7
 * الروابط الصلبة بتتخزن كملفات مستقلة، والمالك وACL وxattr مش بتتخزن.
 
 </div>
+
+### Icons in file managers / الأيقونات
+Icon themes that ship `package-x-generic` (Adwaita, Mint-Y, Papirus...) win over the hicolor icon, so the package also installs `hel-compress-icons` plus a pacman hook: it adds a `hel-compress` icon next to the MIME icons of every installed theme (no theme file is modified; `hel-compress-icons --restore` removes them). Checked in Nemo 6 with Adwaita: zip, 7z, tar.gz, tar.zst, hc and hce all show the Helwan Compress icon. Run `sudo hel-compress-icons` after installing a new icon theme if the hook did not.

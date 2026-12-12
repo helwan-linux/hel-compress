@@ -139,3 +139,16 @@ of the first frame is the header as it would be encoded with the `HELC` magic.
 The body is a sequence of frames `u32 len, ciphertext[len]`, each carrying up to 1 MiB of the plaintext file; the last
 frame has `TAG_FINAL`. A reader must reject a missing final frame (truncation) and trailing bytes after it. The
 plaintext is the original archive, which is then read by its own format.
+
+## Appendix: recovery record (`<archive>.hcr`)
+
+Layout: `head | parity (m * B bytes) | head | u32 headlen` (all integers little endian).
+`head` = magic `\x89HELR\r\n\x1a`, u32 version (1), u64 file size, u32 block size B, u8 k, u8 m,
+then `k+m` u32 CRC32 values (data blocks, then parity blocks), then a CRC32 of everything before it.
+The archive is split into k blocks of B bytes (last one zero padded). Parity block i is
+`XOR_j C[i][j] * data_j` over GF(2^8) (polynomial 0x11d), with the Cauchy matrix
+`C[i][j] = 1 / (i XOR (m + j))`, so any m damaged blocks can be rebuilt. The CRCs identify the damaged blocks.
+
+## Appendix: multi-volume
+
+Parts are plain slices named `<file>.001`, `<file>.002` ...; concatenating them restores the file.

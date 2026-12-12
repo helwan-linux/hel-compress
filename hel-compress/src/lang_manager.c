@@ -29,6 +29,13 @@ static const struct { const char *word; command_t cmd; } words[] = {
     { "probar", CMD_TEST }, { "测试", CMD_TEST }, { "測試", CMD_TEST }, { "tester", CMD_TEST }, { "testen", CMD_TEST },
     /* formats */
     { "formats", CMD_FORMATS }, { "--formats", CMD_FORMATS }, { "صيغ", CMD_FORMATS }, { "الصيغ", CMD_FORMATS },
+    /* modify / volumes / recovery */
+    { "add", CMD_ADD }, { "a", CMD_ADD }, { "update", CMD_ADD }, { "u", CMD_ADD }, { "اضافة", CMD_ADD }, { "أضف", CMD_ADD },
+    { "rm", CMD_REMOVE }, { "remove", CMD_REMOVE }, { "delete", CMD_REMOVE }, { "حذف", CMD_REMOVE }, { "احذف", CMD_REMOVE },
+    { "split", CMD_SPLIT }, { "تقسيم", CMD_SPLIT }, { "قسم", CMD_SPLIT },
+    { "join", CMD_JOIN }, { "دمج", CMD_JOIN },
+    { "protect", CMD_PROTECT }, { "حماية", CMD_PROTECT }, { "احمي", CMD_PROTECT },
+    { "repair", CMD_REPAIR }, { "اصلاح", CMD_REPAIR }, { "إصلاح", CMD_REPAIR },
     /* meta */
     { "help", CMD_HELP }, { "-h", CMD_HELP }, { "--help", CMD_HELP }, { "مساعدة", CMD_HELP },
     { "version", CMD_VERSION }, { "-V", CMD_VERSION }, { "--version", CMD_VERSION },

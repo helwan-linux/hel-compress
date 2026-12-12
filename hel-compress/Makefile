@@ -15,6 +15,11 @@ endif
 LDFLAGS ?=
 
 PKGS_CORE := libzstd liblzma libsodium libarchive zlib
+HAVE_BROTLI := $(shell pkg-config --exists libbrotlienc libbrotlidec && echo yes)
+ifeq ($(HAVE_BROTLI),yes)
+PKGS_CORE += libbrotlienc libbrotlidec
+CFLAGS += -DHELC_HAVE_BROTLI
+endif
 CORE_CFLAGS := $(shell pkg-config --cflags $(PKGS_CORE))
 CORE_LIBS   := $(shell pkg-config --libs $(PKGS_CORE)) -lbz2 -lpthread
 
@@ -24,7 +29,7 @@ GTK_LIBS   := $(shell pkg-config --libs gtk+-3.0 2>/dev/null)
 
 ICON_SIZES := 16 22 24 32 48 64 96 128 256 512
 BUILD := build
-LIB_SRC := util codec format fsx pipeline create extract foreign formats writer seal ext
+LIB_SRC := util codec format fsx pipeline create extract foreign formats writer seal ext brotli vol recovery update
 LIB_OBJ := $(LIB_SRC:%=$(BUILD)/%.o)
 CLI_OBJ := $(BUILD)/main.o $(BUILD)/lang_manager.o $(BUILD)/utils.o $(BUILD)/i18n.o
 GUI_OBJ := $(BUILD)/gui.o $(BUILD)/i18n.o $(BUILD)/utils.o
@@ -63,6 +68,8 @@ test: $(BUILD)/test_main $(BUILD)/hel-compress
 	sh tests/cli_test.sh $(BUILD)/hel-compress
 	sh tests/fm_test.sh $(BUILD)/hel-compress integration/hel-fm-action
 	sh tests/formats_test.sh $(BUILD)/hel-compress
+	sh tests/modify_test.sh $(BUILD)/hel-compress
+	sh tests/icons_test.sh integration/hel-compress-icons
 
 # sanitizer builds: make sanitize SAN=address,undefined  (or SAN=thread)
 SAN ?= address,undefined
@@ -83,6 +90,10 @@ install: all
 	  install -Dm644 icons/hicolor/$${s}x$${s}/hel-compress.png $(DESTDIR)$(DATADIR)/icons/hicolor/$${s}x$${s}/apps/hel-compress.png; \
 	done
 	install -Dm755 integration/hel-fm-action $(DESTDIR)$(BINDIR)/hel-fm-action
+	# themes that ship package-x-generic would hide the hicolor icon: add ours next to their MIME icons
+	install -Dm755 integration/hel-compress-icons $(DESTDIR)$(BINDIR)/hel-compress-icons
+	install -Dm644 integration/hel-compress-icons.hook $(DESTDIR)$(PREFIX)/share/libalpm/hooks/90-hel-compress-icons.hook
+	install -Dm644 integration/hel-compress-icons-remove.hook $(DESTDIR)$(PREFIX)/share/libalpm/hooks/10-hel-compress-icons-remove.hook
 	for f in integration/nemo/*.nemo_action; do \
 	  install -Dm644 $$f $(DESTDIR)$(DATADIR)/nemo/actions/$$(basename $$f); \
 	done
@@ -92,11 +103,15 @@ ifeq ($(DESTDIR),)
 	-update-mime-database $(DATADIR)/mime 2>/dev/null
 	-update-desktop-database -q $(DATADIR)/applications 2>/dev/null
 	-gtk-update-icon-cache -q -t -f $(DATADIR)/icons/hicolor 2>/dev/null
+	-$(BINDIR)/hel-compress-icons 2>/dev/null
 	@echo "Restart Nemo to see the new context-menu entries and icons:  nemo -q"
 endif
 
 uninstall:
+	-$(DESTDIR)$(BINDIR)/hel-compress-icons --restore 2>/dev/null
 	rm -f $(DESTDIR)$(BINDIR)/hel-compress $(DESTDIR)$(BINDIR)/hel-gui $(DESTDIR)$(BINDIR)/hel-fm-action \
+	      $(DESTDIR)$(BINDIR)/hel-compress-icons $(DESTDIR)$(PREFIX)/share/libalpm/hooks/90-hel-compress-icons.hook \
+	      $(DESTDIR)$(PREFIX)/share/libalpm/hooks/10-hel-compress-icons-remove.hook \
 	      $(DESTDIR)$(DATADIR)/nemo/actions/hel-compress-*.nemo_action \
 	      $(DESTDIR)$(DATADIR)/applications/hel-compress.desktop \
 	      $(DESTDIR)$(DATADIR)/mime/packages/hel-compress.xml \

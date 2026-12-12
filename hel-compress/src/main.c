@@ -129,7 +129,10 @@ typedef struct {
     int pwstdin, encrypt, force, no_smart, no_solid, noprompt;
     helc_algo algo;
     int level, threads;
-    uint64_t chunk;
+    uint64_t chunk, split;
+    int recovery;
+    const char *only[64];
+    int nonly;
     helc_kdf kdf;
     char **pos;
     int npos;
@@ -189,6 +192,10 @@ static void apply_common(const cli_t *c, helc_options *o)
     o->smart_store = !c->no_smart;
     o->solid = !c->no_solid;
     o->progress = cli_progress;
+    o->split_size = c->split;
+    o->recovery = c->recovery;
+    o->only = c->nonly ? c->only : NULL;
+    o->n_only = c->nonly;
 }
 
 /* ------------------------------------------------------------------ */
@@ -306,6 +313,13 @@ static int cmd_compress(cli_t *c)
     return 0;
 }
 
+static int has_recovery(const char *archive)
+{
+    char p[4200];
+    helc_recovery_path(archive, p, sizeof p);
+    return access(p, R_OK) == 0;
+}
+
 typedef struct { int verbose; } list_ctx;
 
 static int list_cb(const helc_entry *e, void *u)
@@ -365,6 +379,11 @@ static int cmd_read(cli_t *c)
     double el = now_s() - ui.start;
     if (rc != HELC_OK) {
         print_error(rc, &o);
+        if ((rc == HELC_ERR_CORRUPT || rc == HELC_ERR_TRUNCATED) && has_recovery(archive)) {
+            fprintf(stderr, "hel-compress: ");
+            fprintf(stderr, tr(T_RS_HINT), archive);
+            fputc('\n', stderr);
+        }
         return exit_code(rc);
     }
     clear_progress();
@@ -385,6 +404,135 @@ static int cmd_read(cli_t *c)
         fprintf(stderr, tr(T_SKIPPED), (unsigned long long)st.skipped);
         fputc('\n', stderr);
     }
+    return 0;
+}
+
+/* password for an existing archive: configured source, else ask (when it is encrypted) */
+static int need_archive_password(cli_t *c, helc_options *o, const char *archive)
+{
+    int fixed = noninteractive_pw(c);
+    if (fixed < 0) return -1;
+    if (fixed) { o->password = pwbuf; pw_set = 1; return 0; }
+    helc_info info;
+    if (helc_probe(archive, &info) == HELC_OK && info.encrypted) {
+        if (c->noprompt) { fprintf(stderr, "hel-compress: %s\n", tr(T_PW_NOTTY)); return -1; }
+        if (ask_password(0) != 0) return -1;
+        o->password = pwbuf;
+        pw_set = 1;
+    }
+    return 0;
+}
+
+static int cmd_modify(cli_t *c)
+{
+    if (c->npos < 2) return usage_error("%s", tr(T_NEED_ITEMS));
+    const char *archive = c->pos[0];
+    helc_options o;
+    apply_common(c, &o);
+    o.split_size = 0;
+    o.only = NULL; o.n_only = 0;
+    if (need_archive_password(c, &o, archive) != 0) return EXIT_PASSWORD;
+    helc_stats st;
+    ui.start = now_s();
+    helc_status rc = c->cmd == CMD_ADD
+        ? helc_update(archive, (const char *const *)c->pos + 1, c->npos - 1, NULL, 0, &o, &st)
+        : helc_update(archive, NULL, 0, (const char *const *)c->pos + 1, c->npos - 1, &o, &st);
+    if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
+    clear_progress();
+    if (!ui.quiet) {
+        char b[32];
+        fmt_size(st.archive_bytes, b, sizeof b);
+        printf(tr(T_SUM_UPDATE), archive, b);
+        putchar('\n');
+    }
+    return 0;
+}
+
+static int cmd_split(cli_t *c)
+{
+    if (c->npos < 1) return usage_error("%s", tr(T_NEED_ARCHIVE));
+    uint64_t size = c->split;
+    if (c->npos >= 2 && (parse_size(c->pos[1], &size) != 0 || size < 1024)) return usage_error(tr(T_BAD_NUM), c->pos[1]);
+    if (!size) return usage_error("%s", tr(T_NEED_SIZE));
+    helc_options o;
+    apply_common(c, &o);
+    int n = 0;
+    ui.start = now_s();
+    helc_status rc = helc_split(c->pos[0], size, &o, &n);
+    if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
+    clear_progress();
+    if (!ui.quiet) { printf(tr(T_SUM_SPLIT), n, c->pos[0]); putchar('\n'); }
+    return 0;
+}
+
+static int cmd_join(cli_t *c)
+{
+    if (c->npos < 1) return usage_error("%s", tr(T_NEED_ARCHIVE));
+    char outb[4096];
+    const char *out = c->output;
+    if (!out) {
+        snprintf(outb, sizeof outb, "%s", c->pos[0]);
+        size_t n = strlen(outb);
+        while (n && outb[n - 1] >= '0' && outb[n - 1] <= '9') n--;
+        if (n < 2 || outb[n - 1] != '.') return usage_error("%s", tr(T_NEED_ARCHIVE));
+        outb[n - 1] = 0;
+        out = outb;
+    }
+    helc_options o;
+    apply_common(c, &o);
+    ui.start = now_s();
+    helc_status rc = helc_join(c->pos[0], out, &o);
+    if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
+    clear_progress();
+    if (!ui.quiet) { printf(tr(T_SUM_JOIN), out); putchar('\n'); }
+    return 0;
+}
+
+static int cmd_protect(cli_t *c)
+{
+    if (c->npos < 1) return usage_error("%s", tr(T_NEED_ARCHIVE));
+    int pct = c->recovery ? c->recovery : 10;
+    helc_options o;
+    apply_common(c, &o);
+    ui.start = now_s();
+    helc_status rc = helc_protect(c->pos[0], pct, &o);
+    if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
+    helc_recovery_info ri;
+    char sp[4200];
+    helc_recovery_path(c->pos[0], sp, sizeof sp);
+    o.progress = NULL;
+    clear_progress();
+    if (!ui.quiet && helc_recovery_check(c->pos[0], &ri, &o) == HELC_OK) {
+        printf(tr(T_SUM_PROTECT), sp, ri.data_shards, ri.parity_shards, ri.parity_shards);
+        putchar('\n');
+    }
+    return 0;
+}
+
+static int cmd_repair(cli_t *c)
+{
+    if (c->npos < 1) return usage_error("%s", tr(T_NEED_ARCHIVE));
+    const char *archive = c->pos[0];
+    helc_options o;
+    apply_common(c, &o);
+    ui.start = now_s();
+    helc_recovery_info ri;
+    helc_status rc = helc_recovery_check(archive, &ri, &o);
+    if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
+    clear_progress();
+    if (ri.bad_data == 0 && ri.bad_parity == 0) {
+        struct stat sb;
+        if (stat(archive, &sb) != 0 || (uint64_t)sb.st_size == ri.file_size) {
+            if (!ui.quiet) { printf(tr(T_RS_INTACT), archive); putchar('\n'); }
+            return 0;
+        }
+    }
+    if (!ui.quiet) { printf(tr(T_RS_DAMAGE), ri.bad_data, ri.bad_parity, ri.parity_shards - ri.bad_parity); putchar('\n'); }
+    int fixed = 0;
+    rc = helc_repair(archive, &o, &fixed);
+    if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
+    clear_progress();
+    if (!ui.quiet) { printf(tr(T_RS_FIXED), fixed, archive); putchar('\n'); }
     return 0;
 }
 
@@ -409,7 +557,7 @@ static void cmd_formats(void)
 }
 
 /* ------------------------------------------------------------------ */
-enum { OPT_ENCRYPTION = 999, OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD };
+enum { OPT_ENCRYPTION = 999, OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD, OPT_SPLIT, OPT_RECOVERY };
 
 static const struct option long_opts[] = {
     { "output", required_argument, 0, 'o' },
@@ -426,6 +574,9 @@ static const struct option long_opts[] = {
     { "password-file", required_argument, 0, OPT_PWFILE },
     { "password-stdin", no_argument, 0, OPT_PWSTDIN },
     { "password", required_argument, 0, OPT_PASSWORD },
+    { "split", required_argument, 0, OPT_SPLIT },
+    { "recovery", required_argument, 0, OPT_RECOVERY },
+    { "only", required_argument, 0, 'i' },
     { "force", no_argument, 0, 'f' },
     { "no-smart", no_argument, 0, OPT_NOSMART },
     { "no-solid", no_argument, 0, OPT_NOSOLID },
@@ -488,7 +639,7 @@ int main(int argc, char **argv)
 
     int opt;
     optind = 1;
-    while ((opt = getopt_long(argc - 1, argv + 1, "o:C:a:F:l:j:efqvhV", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc - 1, argv + 1, "o:C:a:F:l:j:i:efqvhV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'o': c.output = optarg; break;
         case 'C': c.dir = optarg; break;
@@ -510,6 +661,21 @@ int main(int argc, char **argv)
             }
             break;
         case 'e': c.encrypt = 1; break;
+        case 'i':
+            if (c.nonly >= 64) return usage_error("%s", "too many --only patterns");
+            c.only[c.nonly++] = optarg;
+            break;
+        case OPT_SPLIT:
+            if (parse_size(optarg, &c.split) != 0 || c.split < 1024) {
+                fprintf(stderr, "hel-compress: ");
+                fprintf(stderr, tr(T_BAD_NUM), "--split", optarg);
+                fputc('\n', stderr);
+                return EXIT_USAGE;
+            }
+            break;
+        case OPT_RECOVERY:
+            if (parse_int("--recovery", optarg, &c.recovery) || c.recovery < 1 || c.recovery > 100) return usage_error(tr(T_BAD_NUM), "--recovery");
+            break;
         case OPT_DECRYPT: break;                       /* v1 compatibility: detected automatically */
         case OPT_KDF:
             if (!strcmp(optarg, "interactive")) c.kdf = HELC_KDF_INTERACTIVE;
@@ -542,7 +708,16 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    int rc = c.cmd == CMD_COMPRESS ? cmd_compress(&c) : cmd_read(&c);
+    int rc;
+    switch (c.cmd) {
+    case CMD_COMPRESS: rc = cmd_compress(&c); break;
+    case CMD_ADD: case CMD_REMOVE: rc = cmd_modify(&c); break;
+    case CMD_SPLIT: rc = cmd_split(&c); break;
+    case CMD_JOIN: rc = cmd_join(&c); break;
+    case CMD_PROTECT: rc = cmd_protect(&c); break;
+    case CMD_REPAIR: rc = cmd_repair(&c); break;
+    default: rc = cmd_read(&c); break;
+    }
     if (pw_set) explicit_bzero(pwbuf, sizeof pwbuf);
     if (rc == EXIT_CANCELLED) fprintf(stderr, "%s\n", tr(T_ABORTED));
     return rc;

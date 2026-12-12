@@ -137,6 +137,11 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
         int64_t size = archive_entry_size_is_set(e) ? (int64_t)archive_entry_size(e) : 0;
         if (size < 0) size = 0;
 
+        if (mode != FOREIGN_TEST && o->n_only > 0 && !helc_only_match(o, p)) {
+            archive_read_data_skip(a);
+            continue;
+        }
+
         if (mode == FOREIGN_LIST) {
             helc_entry he;
             memset(&he, 0, sizeof he);

@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/share/icons/*/index.theme
+Target = usr/share/mime/packages/hel-compress.xml
+
+[Action]
+Description = Applying the Helwan Compress icon to archive file types...
+When = PostTransaction
+Exec = /usr/bin/hel-compress-icons

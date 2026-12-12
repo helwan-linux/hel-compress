@@ -73,6 +73,45 @@ static int rm_cb(const char *p, const struct stat *sb, int flag, struct FTW *f)
 }
 static void rm_rf(const char *path) { nftw(path, rm_cb, 16, FTW_DEPTH | FTW_PHYS); }
 
+/* Name of the file a tool is working on, taken from its recent complete output lines:
+ * "- dir/a.txt" / "+ dir/a.txt" (7z -bb1), "Extracting  dir/a.txt   OK" / "Adding   dir/a.txt  OK" (rar). */
+static int parse_line(const char *l, size_t len, char *out, size_t cap)
+{
+    static const char *pre[] = { "- ", "+ ", "U ", "Extracting  ", "Adding  ", "Updating  ", "Creating  ", "Add  ", NULL };
+    static const char *suf[] = { "  OK", "  Ok", "  100%", NULL };
+    for (int i = 0; pre[i]; i++) {
+        size_t pl = strlen(pre[i]);
+        if (len <= pl || memcmp(l, pre[i], pl) != 0) continue;
+        l += pl; len -= pl;
+        while (len && *l == ' ') { l++; len--; }
+        for (int k = 0; suf[k]; k++) {
+            size_t sl = strlen(suf[k]);
+            if (len > sl && !memcmp(l + len - sl, suf[k], sl)) { len -= sl; break; }
+        }
+        while (len && l[len - 1] == ' ') len--;
+        if (!len) return 0;
+        if (len >= cap) len = cap - 1;
+        memcpy(out, l, len);
+        out[len] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int tool_current(const char *buf, size_t n, char *out, size_t cap)
+{
+    while (n && buf[n - 1] != '\n') n--;                  /* ignore the unfinished last line */
+    for (int tries = 0; n && tries < 4; tries++) {
+        size_t e = n - 1, st = e;                         /* buf[e] == '\n' */
+        while (st && buf[st - 1] != '\n') st--;
+        size_t len = e - st;
+        while (len && buf[st + len - 1] == '\r') len--;
+        if (parse_line(buf + st, len, out, cap)) return 1;
+        n = st;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 helc_status tool_run(const char *const *argv, const char *cwd, const char *stdin_data,
                      helc_options *o, const char *label, char *err, size_t errcap, int *exit_code)
@@ -127,6 +166,7 @@ helc_status tool_run(const char *const *argv, const char *cwd, const char *stdin
     char buf[4096];
     size_t blen = 0;
     helc_status rc = HELC_OK;
+    char curname[512] = "";
     for (;;) {
         struct pollfd pf = { outp[0], POLLIN, 0 };
         int r = poll(&pf, 1, 100);
@@ -145,7 +185,10 @@ helc_status tool_run(const char *const *argv, const char *cwd, const char *stdin
             break;
         }
         if (o && o->progress) {
-            helc_progress pr = { 0, 0, label };
+            buf[blen] = 0;
+            char found[512];
+            if (tool_current(buf, blen, found, sizeof found)) snprintf(curname, sizeof curname, "%s", found);
+            helc_progress pr = { 0, 0, curname[0] ? curname : label };
             if (o->progress(&pr, o->user)) {
                 kill(pid, SIGTERM);
                 rc = HELC_ERR_CANCELLED;
@@ -268,6 +311,7 @@ int ext_is_squashfs(const char *path)
 /* brotli has no libarchive reader: decompress into out_fd with the brotli program */
 helc_status br_decompress_to_fd(const char *in, int out_fd, helc_options *o)
 {
+    if (brotli_native()) return brotli_decompress_to_fd(in, out_fd, o);
     const char *names[] = { "brotli", NULL };
     char *tool = tool_find(names);
     if (!tool) return fail(o, HELC_ERR_UNSUPPORTED, "opening .br files needs the brotli program");
@@ -366,7 +410,30 @@ typedef struct {
     void *user;
     helc_stats *st;
     int stop;
+    uint64_t total;        /* bytes in the unpacked tree, for the progress bar */
 } tw_t;
+
+static uint64_t tree_bytes(const char *abs, int depth)
+{
+    if (depth > 128) return 0;
+    DIR *d = opendir(abs);
+    if (!d) return 0;
+    uint64_t sum = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char *c = NULL;
+        if (asprintf(&c, "%s/%s", abs, de->d_name) < 0) break;
+        struct stat sb;
+        if (lstat(c, &sb) == 0) {
+            if (S_ISDIR(sb.st_mode)) sum += tree_bytes(c, depth + 1);
+            else if (S_ISREG(sb.st_mode)) sum += (uint64_t)sb.st_size;
+        }
+        free(c);
+    }
+    closedir(d);
+    return sum;
+}
 
 static helc_status tw_walk(tw_t *t, const char *abs, const char *rel, int depth)
 {
@@ -386,10 +453,11 @@ static helc_status tw_walk(tw_t *t, const char *abs, const char *rel, int depth)
         if (!helc_path_is_safe(crel, strlen(crel))) { rc = fail(t->o, HELC_ERR_UNSAFE_PATH, "unsafe path: %.200s", crel); goto next; }
 
         if (t->o->progress) {
-            helc_progress pr = { 0, 0, crel };
+            helc_progress pr = { t->st->raw_bytes, t->total, crel };
             if (t->o->progress(&pr, t->o->user)) { rc = HELC_ERR_CANCELLED; goto next; }
         }
 
+        int want = t->mode == FOREIGN_TEST || helc_only_match(t->o, crel);
         helc_entry he;
         memset(&he, 0, sizeof he);
         he.path = crel;
@@ -398,13 +466,16 @@ static helc_status tw_walk(tw_t *t, const char *abs, const char *rel, int depth)
         char linkbuf[4096];
         if (S_ISDIR(sb.st_mode)) {
             he.kind = HELC_ENTRY_DIR;
-            t->st->dirs++;
-            if (t->mode == FOREIGN_LIST) { if (t->cb(&he, t->user)) t->stop = 1; }
+            if (want) t->st->dirs++;
+            if (!want) { /* only descend: a glob may match something deeper */ }
+            else if (t->mode == FOREIGN_LIST) { if (t->cb(&he, t->user)) t->stop = 1; }
             else if (t->mode == FOREIGN_EXTRACT) {
                 if (fsx_mkdir(t->fs, crel) != 0) { rc = fail_errno(t->o, HELC_ERR_IO, "cannot create directory", crel); goto next; }
                 if (dirlist_add(&t->dirs, crel, he.mode, sb.st_mtime, 0) != 0) { rc = HELC_ERR_NOMEM; goto next; }
             }
             if (!t->stop) rc = tw_walk(t, cabs, crel, depth + 1);
+        } else if (!want) {
+            /* not selected */
         } else if (S_ISLNK(sb.st_mode)) {
             ssize_t n = readlink(cabs, linkbuf, sizeof linkbuf - 1);
             if (n <= 0) { t->st->skipped++; goto next; }
@@ -509,8 +580,8 @@ helc_status ext_run(foreign_mode_t mode, const char *path, const char *outdir, h
         return HELC_ERR_NOMEM;
     }
 
-    const char *argv7[] = { tool, "x", "-y", "-bd", oarg, "--", path, NULL };
-    const char *argvr[] = { tool, "x", "-y", "-idq", "-p", "-o+", "--", path, dirarg, NULL };
+    const char *argv7[] = { tool, "x", "-y", "-bd", "-bb1", oarg, "--", path, NULL };
+    const char *argvr[] = { tool, "x", "-y", "-idc", "-idd", "-idp", "-p", "-o+", "--", path, dirarg, NULL };
     char err[4096], ll[512];
     int code = 0;
     char *sqdir = NULL;
@@ -549,6 +620,7 @@ helc_status ext_run(foreign_mode_t mode, const char *path, const char *outdir, h
             if (!t.fs) { errno = err_open; rc = fail_errno(o, HELC_ERR_IO, "cannot open output directory", outdir); }
         }
         if (rc == HELC_OK) {
+            t.total = o->progress ? tree_bytes(is_sqfs && sqdir ? sqdir : tmp, 0) : 0;
             rc = tw_walk(&t, is_sqfs && sqdir ? sqdir : tmp, "", 0);
             if (rc == HELC_OK && t.fs) dirlist_apply(&t.dirs, t.fs);
         }

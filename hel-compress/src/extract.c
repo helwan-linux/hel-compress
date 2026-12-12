@@ -40,6 +40,7 @@ typedef struct {
     uint64_t  last_report_ms;
     int       reported_any;
     int       got_end;
+    int       filter;             /* honour o->only for this run */
     helc_list_cb list_cb;         /* list mode */
     void     *list_user;
     int       list_stop;
@@ -96,6 +97,17 @@ static helc_status handle_record(xctx *x)
     x->entries++;
     free(x->cur_name);
     x->cur_name = strdup(m.path);
+
+    if (x->filter && !helc_only_match(x->o, m.path)) {
+        /* not selected: file bytes still have to be consumed from the stream and dropped */
+        if (m.kind == HELC_ENTRY_FILE) {
+            x->active = 1;
+            x->fd = -1;
+            x->remain = m.size;
+            if (x->remain == 0) x->active = 0;
+        }
+        return HELC_OK;
+    }
 
     if (x->list_cb) {
         helc_entry e = { m.path, (helc_entry_kind)m.kind, m.mode, m.mtime_sec, m.size, m.link };
@@ -267,6 +279,7 @@ static helc_status native_run(const char *archive, const char *outdir, int dry,
     x.list_cb = lcb;
     x.list_user = luser;
     x.file_size = r.file_size;
+    x.filter = o->n_only > 0 && (!dry || lcb);
 
     if (!dry) {
         int err = 0;
@@ -417,6 +430,24 @@ static helc_status single_file_run(foreign_mode mode, int fd, const char *name, 
 static helc_status run_any(foreign_mode mode, const char *path, const char *outdir, helc_options *o,
                            helc_list_cb cb, void *user, helc_stats *st, int depth)
 {
+    char first[4200];
+    if (depth == 0 && vol_first(path, first, sizeof first)) {
+        int fd = anon_tmpfile();
+        if (fd < 0) return fail_errno(o, HELC_ERR_IO, "cannot create temporary file", NULL);
+        helc_progress_cb keep = o->progress;
+        if (mode == FOREIGN_LIST) o->progress = NULL;
+        helc_status rc = vol_join_to_fd(first, fd, o);
+        if (rc == HELC_OK) {
+            char inner[64];
+            snprintf(inner, sizeof inner, "/proc/self/fd/%d", fd);
+            rc = run_any(mode, inner, outdir, o, cb, user, st, depth + 1);
+            struct stat vs;
+            if (fstat(fd, &vs) == 0) st->archive_bytes = (uint64_t)vs.st_size;
+        }
+        o->progress = keep;
+        close(fd);
+        return rc;
+    }
     if (is_native(path)) {
         if (mode == FOREIGN_EXTRACT) return native_run(path, outdir, 0, o, st, NULL, NULL);
         if (mode == FOREIGN_TEST) return native_run(path, NULL, 1, o, st, NULL, NULL);
@@ -519,6 +550,8 @@ helc_status helc_list(const char *archive, helc_options *o, helc_list_cb cb, voi
 helc_status helc_probe(const char *archive, helc_info *info)
 {
     memset(info, 0, sizeof *info);
+    char vfirst[4200];
+    if (vol_first(archive, vfirst, sizeof vfirst)) archive = vfirst;
     FILE *f = fopen(archive, "rb");
     if (!f) return HELC_ERR_IO;
     uint8_t raw[HELC_HDR_SIZE];
@@ -537,6 +570,7 @@ helc_status helc_probe(const char *archive, helc_info *info)
     }
     if (n >= 8 && memcmp(raw, "\x89HELE\r\n\x1a", 8) == 0) { info->encrypted = 1; return HELC_OK; }
     if (is_gpg(archive)) { info->encrypted = 1; return HELC_OK; }
+    if (ext_is_squashfs(archive)) return HELC_OK;
     if (ext_is_7z_or_rar(archive) && ext_archive_encrypted(archive)) { info->encrypted = 1; return HELC_OK; }
     return foreign_probe(archive);
 }

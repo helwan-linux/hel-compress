@@ -36,7 +36,7 @@ static fmt_t formats[] = {
     { F("tar.lzo", ".tar.lzo", "tar + lzop (needs lzop)", E_ANY, 1, "lzop"), ".tzo", IMPL_LA, "tar", "lzop", "lzop" },
     { F("tar.Z", ".tar.Z", "tar + compress (classic Unix)", E_ANY, 1, NULL), ".taz", IMPL_LA, "tar", "compress", NULL },
     { F("tar.lrz", ".tar.lrz", "tar + lrzip (needs lrzip)", E_ANY, 1, "lrzip"), ".tlrz", IMPL_TARBR, "tar", NULL, "lrzip" },
-    { F("tar.br", ".tar.br", "tar + brotli (needs brotli)", E_ANY, 1, "brotli"), ".tbr", IMPL_TARBR, "tar", NULL, "brotli" },
+    { F("tar.br", ".tar.br", "tar + brotli (built in)", E_ANY, 1, "brotli"), ".tbr", IMPL_TARBR, "tar", NULL, "brotli" },
     /* cpio family (initramfs and package payloads) */
     { F("cpio", ".cpio", "cpio newc (no compression)", E_ANY, 1, NULL), "", IMPL_LA, "cpio", NULL, NULL },
     { F("cpio.gz", ".cpio.gz", "cpio + gzip", E_ANY, 1, NULL), "", IMPL_LA, "cpio", "gzip", NULL },
@@ -60,7 +60,7 @@ static fmt_t formats[] = {
     { F("lzo", ".lzo", "lzop, one file (needs lzop)", E_ANY, 1, "lzop"), "", IMPL_RAW, "raw", "lzop", "lzop" },
     { F("Z", ".Z", "compress, one file (classic Unix)", E_ANY, 1, NULL), "", IMPL_RAW, "raw", "compress", NULL },
     { F("lrz", ".lrz", "lrzip, one file (needs lrzip)", E_ANY, 1, "lrzip"), "", IMPL_BR, NULL, NULL, "lrzip" },
-    { F("br", ".br", "brotli, one file (needs brotli)", E_ANY, 1, "brotli"), "", IMPL_BR, NULL, NULL, "brotli" },
+    { F("br", ".br", "brotli, one file (built in)", E_ANY, 1, "brotli"), "", IMPL_BR, NULL, NULL, "brotli" },
 };
 #define NFMT ((int)(sizeof formats / sizeof *formats))
 
@@ -82,7 +82,7 @@ static int ext_match(const char *path, const char *ext)
 static void refresh(fmt_t *f)
 {
     f->pub.available = 1;
-    if (f->prog && !tool_exists(f->prog)) f->pub.available = 0;
+    if (f->prog && !tool_exists(f->prog) && !(!strcmp(f->prog, "brotli") && brotli_native())) f->pub.available = 0;
 }
 
 int helc_format_count(void) { return NFMT; }

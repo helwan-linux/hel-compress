@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define HELC_VERSION_STRING "2.1.0"
+#define HELC_VERSION_STRING "2.2.0"
 
 typedef enum {
     HELC_OK = 0,
@@ -67,7 +67,7 @@ typedef struct {
     helc_algo algo;          /* default: HELC_ALGO_ZSTD                    */
     int       level;         /* 0 = algorithm default                      */
     int       threads;       /* 0 = auto (number of CPUs, max 16)          */
-    uint32_t  chunk_size;    /* 0 = default (4 MiB); 4 KiB .. 256 MiB      */
+    uint32_t  chunk_size;    /* 0 = default (4 MiB, 16 MiB for xz); 4 KiB .. 256 MiB      */
     int       smart_store;   /* 1 = do not recompress known-compressed files (jpg, mp4, zip...) */
     int       solid;         /* 1 (default) = pack consecutive files into shared blocks: much better
                                 ratio for many small files. 0 = every file starts a new block. */
@@ -78,6 +78,12 @@ typedef struct {
      * See helc_format_at() for the list and helc_encryption_at() for methods. */
     const char *format;      /* "hc", "zip", "7z", "tar.zst", "gz", "rar", ...  */
     const char *encryption;  /* "auto", "aes256", "aes128", "zipcrypt", "seal", "gpg" */
+    /* create: post-processing */
+    uint64_t  split_size;    /* >0: cut the finished archive into parts of this many bytes (.001, .002 ...) */
+    int       recovery;      /* >0: write a recovery record (name.hcr) holding this percent of parity */
+    /* extract / list: restrict to these archive paths (exact path, directory prefix or glob) */
+    const char *const *only;
+    int       n_only;
     /* extraction */
     int       overwrite;     /* 1 = replace existing files / output archive */
     uint64_t  max_bytes;     /* 0 = unlimited; abort if output grows beyond */
@@ -174,6 +180,49 @@ helc_status helc_test(const char *archive, helc_options *o, helc_stats *st);
 
 helc_status helc_list(const char *archive, helc_options *o,
                       helc_list_cb cb, void *user, helc_stats *st);
+
+/* ------------------------------------------------------------------ */
+/* Modifying archives                                                  */
+/* ------------------------------------------------------------------ */
+/* Add files/directories to an existing archive (an entry with the same top-level name is
+ * replaced) and/or remove entries (exact path, directory, or glob). Works for every format
+ * that can be created; the archive is rebuilt with the same format and, if it is encrypted,
+ * the same password (o->password; o->encryption picks the method for zip/7z/rar if needed).
+ * The original is only replaced after the new archive was written completely. */
+helc_status helc_update(const char *archive, const char *const *add, int n_add,
+                        const char *const *remove, int n_remove, helc_options *o, helc_stats *st);
+
+/* ------------------------------------------------------------------ */
+/* Multi-volume                                                        */
+/* ------------------------------------------------------------------ */
+/* Cut a file into parts "<file>.001", "<file>.002" ... of part_size bytes; the original is kept.
+ * On success *n_parts (if given) is the number of parts. helc_extract/list/test accept the
+ * first part directly. */
+helc_status helc_split(const char *file, uint64_t part_size, helc_options *o, int *n_parts);
+/* Join "<name>.001", "<name>.002" ... (pass any one part) into <output>. */
+helc_status helc_join(const char *any_part, const char *output, helc_options *o);
+/* 1 if the path looks like a part of a volume set (name.NNN with name.001 present). */
+int         helc_is_volume(const char *path);
+
+/* ------------------------------------------------------------------ */
+/* Recovery records (Reed-Solomon over GF(256), stored in <archive>.hcr)*/
+/* ------------------------------------------------------------------ */
+typedef struct {
+    uint64_t file_size;
+    uint32_t block_size;
+    int      data_shards, parity_shards;
+    int      bad_data, bad_parity;     /* damaged shards found by helc_recovery_check */
+    int      repairable;               /* 1 if bad_data <= intact parity                */
+} helc_recovery_info;
+
+/* Create <archive>.hcr with percent (1..100) redundancy. */
+helc_status helc_protect(const char *archive, int percent, helc_options *o);
+/* Compare an archive against its .hcr. Returns HELC_OK even if damage was found (see info). */
+helc_status helc_recovery_check(const char *archive, helc_recovery_info *info, helc_options *o);
+/* Rebuild damaged parts of the archive from its .hcr (atomic replace). *fixed = shards repaired. */
+helc_status helc_repair(const char *archive, helc_options *o, int *fixed);
+/* "<archive>.hcr" path helper: writes into out. */
+void        helc_recovery_path(const char *archive, char *out, size_t cap);
 
 /* Cheap inspection: format, encryption flag. */
 helc_status helc_probe(const char *archive, helc_info *info);

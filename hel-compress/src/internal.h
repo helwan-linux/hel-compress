@@ -62,6 +62,13 @@ int  helc_default_threads(void);
 int  helc_codeset_is_utf8(void);
 void helc_utf8_locale(void);
 uint64_t helc_now_ms(void);
+/* 1 if o->only is empty or the archive path is selected by it */
+int  helc_only_match(const helc_options *o, const char *path);
+/* volumes: if path is "x.NNN" of a set with x.001, store "x.001" in out and return 1 */
+int  vol_first(const char *path, char *out, size_t cap);
+helc_status vol_join_to_fd(const char *first, int fd, helc_options *o);
+/* recovery sidecar */
+int  rs_sidecar_exists(const char *archive);
 
 /* ------------------------------------------------------------------ */
 /* Codecs (codec.c)                                                    */
@@ -219,6 +226,9 @@ char       *tool_find(const char *const *names);         /* malloc'd absolute pa
 int         tool_exists(const char *name);
 helc_status tool_run(const char *const *argv, const char *cwd, const char *stdin_data,
                      helc_options *o, const char *label, char *err, size_t errcap, int *exit_code);
+int         brotli_native(void);
+helc_status brotli_compress_file(const char *in, const char *out, int level, helc_options *o);
+helc_status brotli_decompress_to_fd(const char *in, int out_fd, helc_options *o);
 /* gpg symmetric wrappers */
 helc_status gpg_encrypt(const char *in, const char *out, const char *pw, helc_options *o);
 helc_status gpg_decrypt_to_fd(const char *in, int out_fd, const char *pw, helc_options *o);

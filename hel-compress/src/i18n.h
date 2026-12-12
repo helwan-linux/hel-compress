@@ -28,6 +28,16 @@
  X(T_SUM_LIST, "%llu files, %llu folders, %llu links, %s uncompressed", "%llu ملف، %llu مجلد، %llu رابط، %s بعد فك الضغط") \
  X(T_SKIPPED, "%llu entries skipped (already exist - use --force to overwrite)", "تم تخطي %llu عنصر (موجودة مسبقًا - استخدم --force للاستبدال)") \
  X(T_SKIPPED_TYPE, "%llu special entries skipped (devices, sockets, hard links)", "تم تخطي %llu عنصر خاص (أجهزة، مقابس، روابط صلبة)") \
+ X(T_SUM_UPDATE, "%s updated: %s", "تم تحديث %s: %s") \
+ X(T_SUM_SPLIT, "%d parts written (%s .001 ... )", "تم كتابة %d جزء (%s .001 ... )") \
+ X(T_SUM_JOIN, "joined into %s", "تم الدمج في %s") \
+ X(T_SUM_PROTECT, "recovery record written: %s (%d data blocks, %d parity blocks, up to %d damaged blocks repairable)", "تم كتابة سجل الاسترداد: %s (%d كتلة بيانات، %d كتلة تكافؤ، يصلح حتى %d كتلة تالفة)") \
+ X(T_RS_INTACT, "%s is intact - nothing to repair", "%s سليم - مفيش حاجة تتصلح") \
+ X(T_RS_FIXED, "repaired %d damaged block(s) in %s", "تم إصلاح %d كتلة تالفة في %s") \
+ X(T_RS_HINT, "a recovery record exists: try  hel-compress repair %s", "فيه سجل استرداد: جرّب  hel-compress repair %s") \
+ X(T_RS_DAMAGE, "damaged blocks: %d data, %d parity (record can rebuild %d)", "كتل تالفة: %d بيانات، %d تكافؤ (السجل يقدر يصلح %d)") \
+ X(T_NEED_SIZE, "give a part size, e.g. 100M", "حدد حجم الجزء، مثل 100M") \
+ X(T_NEED_ITEMS, "nothing to add or remove was given", "لم يتم تحديد ما يُضاف أو يُحذف") \
  X(T_PW_PROMPT, "Password: ", "كلمة المرور: ") \
  X(T_PW_CONFIRM, "Repeat password: ", "أعد كتابة كلمة المرور: ") \
  X(T_PW_MISMATCH, "passwords do not match", "كلمتا المرور غير متطابقتين") \
@@ -55,6 +65,12 @@
 "  hel-compress extract  [options] <archive> [-C dir]\n" \
 "  hel-compress list     [options] <archive>\n" \
 "  hel-compress test     [options] <archive>\n" \
+"  hel-compress add      [options] <archive> <file|dir>...   (add / replace entries)\n" \
+"  hel-compress rm       [options] <archive> <path|glob>...  (remove entries)\n" \
+"  hel-compress split    <file> <size>                       (file -> file.001, file.002 ...)\n" \
+"  hel-compress join     <file.001> [-o file]                (parts -> one file)\n" \
+"  hel-compress protect  <archive> [--recovery PCT]          (write archive.hcr, default 10%%)\n" \
+"  hel-compress repair   <archive>                           (rebuild damaged blocks from .hcr)\n" \
 "  hel-compress formats                       (every format and encryption method)\n" \
 "\n" \
 "Commands also work in other languages: ضغط / فك / عرض / اختبار, comprimir / descomprimir,\n" \
@@ -69,6 +85,9 @@
 "  -l, --level N         compression level (zstd 1-22, xz/deflate/bzip2 1-9)\n" \
 "  -j, --threads N       worker threads (default: all CPUs, max 16)\n" \
 "      --chunk-size SIZE block size, e.g. 1M, 4M (default), 64M\n" \
+"      --split SIZE      cut the finished archive into parts of SIZE (name.001, .002 ...)\n" \
+"      --recovery PCT    also write name.hcr: Reed-Solomon repair data (PCT%% of the size)\n" \
+"  -i, --only PATTERN    extract/list only matching paths (repeatable; glob or folder)\n" \
 "  -e, --encrypt         encrypt with a password (hc: Argon2id + XChaCha20-Poly1305,\n" \
 "                        zip/7z/rar: AES-256, other formats: wrapped as .hce)\n" \
 "      --encryption NAME aes256 | aes128 | zipcrypt | seal | gpg (see 'formats')\n" \
@@ -95,6 +114,12 @@
 "  hel-compress extract  [خيارات] <أرشيف> [-C مجلد]\n" \
 "  hel-compress list     [خيارات] <أرشيف>\n" \
 "  hel-compress test     [خيارات] <أرشيف>\n" \
+"  hel-compress add      [خيارات] <أرشيف> <ملف|مجلد>...   (إضافة / استبدال)\n" \
+"  hel-compress rm       [خيارات] <أرشيف> <مسار|نمط>...   (حذف عناصر)\n" \
+"  hel-compress split    <ملف> <حجم>                       (ملف ← ملف.001 ملف.002 ...)\n" \
+"  hel-compress join     <ملف.001> [-o ملف]                (الأجزاء ← ملف واحد)\n" \
+"  hel-compress protect  <أرشيف> [--recovery نسبة]         (يكتب archive.hcr، الافتراضي 10%%)\n" \
+"  hel-compress repair   <أرشيف>                           (يصلح الكتل التالفة من .hcr)\n" \
 "  hel-compress formats                       (كل الصيغ وطرق التشفير المتاحة)\n" \
 "\n" \
 "الأوامر تعمل أيضًا بالعربية: ضغط / فك / عرض / اختبار\n" \
@@ -109,6 +134,9 @@
 "  -l, --level N         مستوى الضغط (zstd من 1 إلى 22، والباقي من 1 إلى 9)\n" \
 "  -j, --threads N       عدد الخيوط (الافتراضي: كل المعالجات، حتى 16)\n" \
 "      --chunk-size SIZE حجم الكتلة، مثل 1M أو 4M (افتراضي) أو 64M\n" \
+"      --split SIZE      تقسيم الأرشيف الناتج لأجزاء بحجم SIZE (name.001 و.002 ...)\n" \
+"      --recovery PCT    كتابة name.hcr كمان: بيانات إصلاح Reed-Solomon (PCT%% من الحجم)\n" \
+"  -i, --only PATTERN    استخراج/عرض المسارات المطابقة فقط (ممكن تتكرر؛ نمط أو مجلد)\n" \
 "  -e, --encrypt         تشفير بكلمة مرور (hc: Argon2id + XChaCha20-Poly1305،\n" \
 "                        zip/7z/rar: AES-256، باقي الصيغ: تغليف .hce)\n" \
 "      --encryption NAME aes256 | aes128 | zipcrypt | seal | gpg (شوف 'formats')\n" \
@@ -163,6 +191,24 @@
  X(T_G_PW_NEEDED, "This archive is encrypted. Enter the password.", "هذا الأرشيف مشفّر. أدخل كلمة المرور.") \
  X(T_G_BUSY, "Working…", "جارٍ العمل…") \
  X(T_G_ALL_OK, "All checksums verified - the archive is intact.", "تم التحقق من كل المجاميع - الأرشيف سليم.") \
+ X(T_G_FILTER, "Search in archive…", "ابحث داخل الأرشيف…") \
+ X(T_G_EXTRACT_SEL, "Extract selected", "استخراج المحدد") \
+ X(T_G_OPEN_ENTRY, "Open file", "فتح الملف") \
+ X(T_G_MODIFY, "Modify archive", "تعديل الأرشيف") \
+ X(T_G_ADD_TO, "Add files to archive…", "إضافة ملفات للأرشيف…") \
+ X(T_G_ADD_FOLDER_TO, "Add folder to archive…", "إضافة مجلد للأرشيف…") \
+ X(T_G_DELETE_SEL, "Delete selected from archive", "حذف المحدد من الأرشيف") \
+ X(T_G_PROTECT, "Create recovery record…", "إنشاء سجل استرداد…") \
+ X(T_G_REPAIR, "Repair from recovery record", "إصلاح من سجل الاسترداد") \
+ X(T_G_SPLIT, "Split into volumes", "تقسيم لأجزاء") \
+ X(T_G_RECOVERY, "Recovery record (%)", "سجل الاسترداد (%)") \
+ X(T_G_OFF, "off", "بدون") \
+ X(T_G_SELECT_FIRST, "Select entries in the list first.", "حدد عناصر من القائمة أولًا.") \
+ X(T_G_CONFIRM_DEL, "Delete %d selected entries from the archive? This rewrites the archive.", "حذف %d عنصر محدد من الأرشيف؟ هيتم إعادة كتابة الأرشيف.") \
+ X(T_G_PERCENT, "Redundancy (% of the archive size)", "نسبة التكرار (% من حجم الأرشيف)") \
+ X(T_G_BAD_SIZE, "Volume size is not valid (examples: 100M, 4G).", "حجم الجزء غير صالح (أمثلة: 100M أو 4G).") \
+ X(T_G_UPDATED, "Archive updated.", "تم تحديث الأرشيف.") \
+ X(T_G_PROTECTED, "Recovery record created.", "تم إنشاء سجل الاسترداد.") \
  X(T_G_FILTER_ARCHIVES, "Archives", "الأرشيفات")
 
 typedef enum {

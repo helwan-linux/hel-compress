@@ -343,7 +343,7 @@ static helc_status run_checked(const char *const *argv, const char *cwd, const c
 }
 
 /* 7z with AES-256 and encrypted names. Input names are added one by one from their own directory. */
-static helc_status tool_7z(const char *const *inputs, const char *const *tops, int n, const char *stage, wctx *c)
+static helc_status tool_7z(const char *const *inputs, const char *const *tops, int n, const char *stage, wctx *c, int encrypted)
 {
     helc_options *o = c->o;
     const char *names[] = { "7zz", "7z", "7za", NULL };
@@ -361,19 +361,28 @@ static helc_status tool_7z(const char *const *inputs, const char *const *tops, i
     char m0[32], mx[16], pwl[2200];
     snprintf(m0, sizeof m0, "-m0=%s", comp);
     snprintf(mx, sizeof mx, "-mx=%d", o->level > 0 ? clampi(o->level, 1, 9) : 5);
-    snprintf(pwl, sizeof pwl, "%s\n%s\n", o->password, o->password);
+    if (encrypted) snprintf(pwl, sizeof pwl, "%s\n%s\n", o->password, o->password);
+    else pwl[0] = 0;
+    char mt[16] = "-mmt=on";
+    if (o->threads > 0) snprintf(mt, sizeof mt, "-mmt=%d", clampi(o->threads, 1, 64));
     helc_status rc = HELC_OK;
     for (int i = 0; i < n && rc == HELC_OK; i++) {
         char parent[PATH_MAX], base[PATH_MAX];
         split_parent(inputs[i], parent, sizeof parent, base, sizeof base);
         (void)tops;
-        const char *argv[] = { tool, "a", "-t7z", "-bd", "-y", "-p", "-mhe=on", "-snl", m0, mx, stage, "--", base, NULL };
+        const char *argv[20], *argv2[20];
+        int k = 0, k2 = 0;
+        argv[k++] = tool; argv[k++] = "a"; argv[k++] = "-t7z"; argv[k++] = "-bd"; argv[k++] = "-bb1"; argv[k++] = "-y";
+        if (encrypted) { argv[k++] = "-p"; argv[k++] = "-mhe=on"; }
+        for (int q = 0; q < k; q++) argv2[k2++] = argv[q];
+        argv[k++] = "-snl";
+        argv[k++] = m0; argv[k++] = mx; argv[k++] = mt; argv[k++] = stage; argv[k++] = "--"; argv[k++] = base; argv[k] = NULL;
+        argv2[k2++] = m0; argv2[k2++] = mx; argv2[k2++] = mt; argv2[k2++] = stage; argv2[k2++] = "--"; argv2[k2++] = base; argv2[k2] = NULL;
         char err[1024];
         int code;
-        rc = tool_run(argv, parent, pwl, o, "7z", err, sizeof err, &code);
+        rc = tool_run(argv, parent, encrypted ? pwl : NULL, o, "7z", err, sizeof err, &code);
         if (rc == HELC_OK && code > 1 && strstr(err, "nsupported switch")) {      /* very old p7zip: no -snl */
-            const char *argv2[] = { tool, "a", "-t7z", "-bd", "-y", "-p", "-mhe=on", m0, mx, stage, "--", base, NULL };
-            rc = run_checked(argv2, parent, pwl, o, "7z", 1);
+            rc = run_checked(argv2, parent, encrypted ? pwl : NULL, o, "7z", 1);
         } else if (rc == HELC_OK && code > 1) {
             rc = fail(o, HELC_ERR_IO, "7z failed (exit %d)", code);
         }
@@ -396,8 +405,8 @@ static helc_status tool_rar(const char *const *inputs, int n, const char *stage,
     for (int i = 0; i < n && rc == HELC_OK; i++) {
         char parent[PATH_MAX], base[PATH_MAX];
         split_parent(inputs[i], parent, sizeof parent, base, sizeof base);
-        const char *argv_e[] = { tool, "a", "-idq", "-y", "-ma5", "-r", "-ol", "-hp", ml, stage, "--", base, NULL };
-        const char *argv_p[] = { tool, "a", "-idq", "-y", "-ma5", "-r", "-ol", ml, stage, "--", base, NULL };
+        const char *argv_e[] = { tool, "a", "-idc", "-idd", "-idp", "-y", "-ma5", "-r", "-ol", "-hp", ml, stage, "--", base, NULL };
+        const char *argv_p[] = { tool, "a", "-idc", "-idd", "-idp", "-y", "-ma5", "-r", "-ol", ml, stage, "--", base, NULL };
         rc = run_checked(encrypted ? argv_e : argv_p, parent, encrypted ? pwl : NULL, o, "rar", 1);
     }
     if (encrypted) sodium_memzero(pwl, sizeof pwl);
@@ -439,6 +448,7 @@ static helc_status tool_sqfs(const char *const *inputs, int n, const char *stage
 static helc_status tool_brotli(const char *prog, const char *in, const char *out, wctx *c)
 {
     helc_options *o = c->o;
+    if (!strcmp(prog, "brotli") && brotli_native()) return brotli_compress_file(in, out, o->level, o);
     const char *names[] = { prog, NULL };
     char *tool = tool_find(names);
     if (!tool) return fail(o, HELC_ERR_UNSUPPORTED, "this format needs the %s program", prog);
@@ -571,9 +581,9 @@ helc_status writer_create(const fmt_t *f, const char *const *inputs, int n, cons
 
     const char *cur = s1;
     int tool_made = 0;
-    if (!strcmp(f->pub.name, "7z") && tool_enc) {
-        /* libarchive cannot encrypt 7z: build it with the 7z program instead */
-        rc = tool_7z(inputs, (const char *const *)tops, n, s1, &c);
+    if (!strcmp(f->pub.name, "7z") && (tool_enc || tool_exists("7z"))) {
+        /* libarchive cannot encrypt 7z and writes it single-threaded: use the 7z program when present */
+        rc = tool_7z(inputs, (const char *const *)tops, n, s1, &c, tool_enc);
         tool_made = 1;
     } else switch (f->impl) {
     case IMPL_LA:

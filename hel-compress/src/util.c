@@ -183,3 +183,30 @@ void helc_utf8_locale(void)
     if (helc_codeset_is_utf8()) return;
     if (!setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
 }
+
+#include <fnmatch.h>
+int helc_only_match(const helc_options *o, const char *path)
+{
+    if (!o || o->n_only <= 0 || !o->only) return 1;
+    while (path[0] == '.' && path[1] == '/') path += 2;
+    size_t n = strlen(path);
+    for (int i = 0; i < o->n_only; i++) {
+        const char *pat = o->only[i];
+        if (!pat) continue;
+        while (pat[0] == '.' && pat[1] == '/') pat += 2;
+        char pb[1024];
+        snprintf(pb, sizeof pb, "%s", pat);
+        size_t pl = strlen(pb);
+        while (pl > 1 && pb[pl - 1] == '/') pb[--pl] = 0;
+        /* the path itself or any parent directory of it may match */
+        for (size_t k = 1; k <= n; k++) {
+            if (k != n && path[k] != '/') continue;
+            char pre[1024];
+            if (k >= sizeof pre) break;
+            memcpy(pre, path, k);
+            pre[k] = 0;
+            if (fnmatch(pb, pre, 0) == 0) return 1;
+        }
+    }
+    return 0;
+}

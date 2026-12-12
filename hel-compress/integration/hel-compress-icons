@@ -1,0 +1,83 @@
+#!/bin/sh
+# hel-compress-icons - make every archive type show the Helwan Compress icon.
+#
+# GTK looks icons up theme by theme: a theme that ships "package-x-generic" (the generic icon of
+# every archive type) wins over the hicolor "hel-compress" icon that our MIME override names
+# first, so the override alone is not enough with Adwaita, Mint-Y, Papirus...
+# This script adds a "hel-compress" icon next to the MIME icons of every installed theme, so the
+# name that comes first in the lookup is found. No existing theme file is modified; the added
+# files are listed and removed by --restore. It runs from a pacman hook after theme updates.
+#
+#   hel-compress-icons            apply (idempotent)
+#   hel-compress-icons --restore  put the original theme icons back
+#
+# ICON_ROOT (default /usr/share/icons) and BACKUP (default /var/lib/hel-compress/icon-backup)
+# can be overridden, e.g. for testing.
+ICON_ROOT=${ICON_ROOT:-/usr/share/icons}
+SRC=${SRC:-$ICON_ROOT/hicolor}
+BACKUP=${BACKUP:-/var/lib/hel-compress/icon-backup}
+XML=${XML:-/usr/share/mime/packages/hel-compress.xml}
+SIZES="16 22 24 32 48 64 96 128 256 512"
+
+[ "$(id -u)" = 0 ] || [ -n "$ICON_ROOT_ALLOW_USER" ] || { echo "run as root" >&2; exit 1; }
+
+if [ "$1" = "--restore" ]; then
+    [ -f "$BACKUP/installed.list" ] || exit 0
+    while read -r f; do rm -f "$ICON_ROOT/$f"; done < "$BACKUP/installed.list"
+    rm -rf "$BACKUP"
+    for t in "$ICON_ROOT"/*/; do [ -f "$t/icon-theme.cache" ] && gtk-update-icon-cache -f -t "$t" >/dev/null 2>&1; done
+    exit 0
+fi
+
+[ -f "$SRC/512x512/apps/hel-compress.png" ] || { echo "hel-compress icon not installed" >&2; exit 1; }
+[ -f "$XML" ] || { echo "$XML not found" >&2; exit 1; }
+
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+B64=$(base64 -w0 "$SRC/512x512/apps/hel-compress.png")
+printf '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512"><image width="512" height="512" xlink:href="data:image/png;base64,%s"/></svg>\n' "$B64" > "$TMP/icon.svg"
+
+nearest() {   # smallest shipped size >= $1, else the largest
+    want=$1; best=512
+    for s in $SIZES; do [ "$s" -ge "$want" ] && { best=$s; break; }; done
+    echo "$best"
+}
+
+mkdir -p "$BACKUP"
+touch "$BACKUP/installed.list"
+count=0
+for theme in "$ICON_ROOT"/*/; do
+    theme=${theme%/}
+    case $(basename "$theme") in hicolor|locolor) continue ;; esac
+    [ -f "$theme/index.theme" ] || continue
+    changed=0
+    # every directory of the theme that holds MIME icons (Adwaita: 48x48/mimetypes, Mint-Y: mimetypes/48)
+    find "$theme" -type d \( -name mimetypes -o -path '*/mimetypes/*' \) 2>/dev/null | grep -v symbolic | while read -r d; do
+        ls "$d" 2>/dev/null | grep -q '\.\(png\|svg\)$' || continue
+        printf '%s\n' "$d"
+    done > "$TMP/dirs"
+    while read -r d; do
+        rel=${d#"$ICON_ROOT"/}
+        sz=$(printf '%s\n' "$rel" | tr '/' '\n' | sed -n 's/^\([0-9][0-9]*\)\(x[0-9]*\)\{0,1\}\(@[0-9]x\)\{0,1\}$/\1/p' | head -1)
+        sc=$(printf '%s\n' "$rel" | tr '/' '\n' | sed -n 's/^[0-9]*x[0-9]*@\([0-9]\)x$/\1/p' | head -1)
+        if [ -z "$sz" ] || printf '%s' "$rel" | grep -q '/scalable/\|^[^/]*/scalable'; then
+            if ls "$d" | grep -q '\.svg$' && ! ls "$d" | grep -q '\.png$'; then kind=svg; else kind=png; fi
+        else kind=png; fi
+        if [ "$kind" = svg ]; then
+            src="$TMP/icon.svg"; out="$d/hel-compress.svg"
+        else
+            [ -n "$sz" ] || sz=48
+            [ -n "$sc" ] && sz=$((sz * sc))
+            n=$(nearest "$sz")
+            src="$SRC/${n}x${n}/apps/hel-compress.png"; out="$d/hel-compress.png"
+        fi
+        if ! cmp -s "$src" "$out" 2>/dev/null; then
+            cp "$src" "$out" && changed=1 && count=$((count + 1))
+            grep -qxF "${out#"$ICON_ROOT"/}" "$BACKUP/installed.list" || echo "${out#"$ICON_ROOT"/}" >> "$BACKUP/installed.list"
+        fi
+    done < "$TMP/dirs"
+    if [ "$changed" = 1 ] && [ -f "$theme/icon-theme.cache" ]; then
+        gtk-update-icon-cache -f -t "$theme" >/dev/null 2>&1
+    fi
+done
+echo "hel-compress-icons: $count icon files added"
