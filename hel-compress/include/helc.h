@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define HELC_VERSION_STRING "2.2.0"
+#define HELC_VERSION_STRING "2.3.0"
 
 typedef enum {
     HELC_OK = 0,
@@ -78,12 +78,19 @@ typedef struct {
      * See helc_format_at() for the list and helc_encryption_at() for methods. */
     const char *format;      /* "hc", "zip", "7z", "tar.zst", "gz", "rar", ...  */
     const char *encryption;  /* "auto", "aes256", "aes128", "zipcrypt", "seal", "gpg" */
+    /* names in old archives: "" / NULL = guess (UTF-8 first, then CP1256, CP720, CP437 ...), or a charset name */
+    const char *charset;
     /* create: post-processing */
     uint64_t  split_size;    /* >0: cut the finished archive into parts of this many bytes (.001, .002 ...) */
     int       recovery;      /* >0: write a recovery record (name.hcr) holding this percent of parity */
     /* extract / list: restrict to these archive paths (exact path, directory prefix or glob) */
     const char *const *only;
     int       n_only;
+    /* create: leave these out (gitignore-like patterns, see docs) */
+    const char *const *exclude;      int n_exclude;
+    const char *const *exclude_from; int n_exclude_from;   /* files holding patterns */
+    int       exclude_vcs;           /* skip .git .svn .hg .bzr CVS */
+    int       gitignore;             /* honour .gitignore files found in the folders */
     /* extraction */
     int       overwrite;     /* 1 = replace existing files / output archive */
     uint64_t  max_bytes;     /* 0 = unlimited; abort if output grows beyond */
@@ -192,6 +199,19 @@ helc_status helc_list(const char *archive, helc_options *o,
 helc_status helc_update(const char *archive, const char *const *add, int n_add,
                         const char *const *remove, int n_remove, helc_options *o, helc_stats *st);
 
+/* The general form: add (optionally into a folder of the archive), remove, rename/move, create
+ * folders. Order: remove, move, mkdir, add. mv holds pairs {from, to, from, to ...}; when `to`
+ * is an existing folder (or ends with '/') the item moves into it. Paths are archive paths and
+ * can never leave the archive. */
+typedef struct {
+    const char *const *add;    int n_add;
+    const char *into;                         /* archive folder for the added items (NULL = top level) */
+    const char *const *remove; int n_remove;
+    const char *const *mv;     int n_mv;      /* number of pairs */
+    const char *const *mkdirs; int n_mkdirs;
+} helc_edit;
+helc_status helc_edit_archive(const char *archive, const helc_edit *e, helc_options *o, helc_stats *st);
+
 /* ------------------------------------------------------------------ */
 /* Multi-volume                                                        */
 /* ------------------------------------------------------------------ */
@@ -212,7 +232,9 @@ typedef struct {
     uint32_t block_size;
     int      data_shards, parity_shards;
     int      bad_data, bad_parity;     /* damaged shards found by helc_recovery_check */
-    int      repairable;               /* 1 if bad_data <= intact parity                */
+    int      repairable;               /* 1 if every stripe can rebuild its damaged blocks */
+    int      spare_parity;             /* intact parity blocks (how much more damage it could take) */
+    int      percent, stripes;         /* redundancy and number of independent stripes */
 } helc_recovery_info;
 
 /* Create <archive>.hcr with percent (1..100) redundancy. */
@@ -223,6 +245,9 @@ helc_status helc_recovery_check(const char *archive, helc_recovery_info *info, h
 helc_status helc_repair(const char *archive, helc_options *o, int *fixed);
 /* "<archive>.hcr" path helper: writes into out. */
 void        helc_recovery_path(const char *archive, char *out, size_t cap);
+
+/* NULL-terminated list of the charset names helc_options.charset understands (plus "auto") */
+extern const char *const helc_charsets[];
 
 /* Cheap inspection: format, encryption flag. */
 helc_status helc_probe(const char *archive, helc_info *info);

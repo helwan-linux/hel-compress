@@ -102,8 +102,8 @@ size=$(stat -c %s r.hc)
 for off in 100 50000 300000 $((size - 500)); do
     printf '\377\377\377\377' | dd of=r.hc bs=1 seek=$off conv=notrunc 2>/dev/null
 done
-chk "damage is detected" '! "$BIN" test -q r.hc 2>/dev/null'
-"$BIN" test r.hc 2>&1 | grep -q "repair" && ok || bad "damaged archive hints at repair"
+chk "damage is detected" '! "$BIN" test -q --no-auto-repair r.hc 2>/dev/null'
+"$BIN" test --no-auto-repair r.hc 2>&1 | grep -q "repair" && ok || bad "damaged archive hints at repair"
 "$BIN" repair -q r.hc 2>err && cmp -s r.hc r.orig && ok || bad "repair bit flips: $(head -2 err)"
 chk "repaired archive tests clean" '"$BIN" test -q r.hc'
 # truncation

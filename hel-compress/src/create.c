@@ -46,6 +46,7 @@ typedef struct {
     dev_t skip_dev[2];
     ino_t skip_ino[2];
     int   nskip;
+    helc_excl *ex;
 } cctx;
 
 /* ------------------------------------------------------------------ */
@@ -273,6 +274,7 @@ static helc_status add_tree(cctx *c, const char *fspath, const char *arc, int de
     struct stat st;
     if (lstat(fspath, &st) != 0) return fail_errno(c->o, HELC_ERR_IO, "cannot stat", fspath);
     if (is_skipped(c, &st)) return HELC_OK;
+    if (depth > 0 && c->ex && helc_excl_match(c->ex, arc, S_ISDIR(st.st_mode))) return HELC_OK;
 
     if (S_ISREG(st.st_mode)) return add_file(c, fspath, arc);
 
@@ -291,6 +293,11 @@ static helc_status add_tree(cctx *c, const char *fspath, const char *arc, int de
 
     DIR *d = opendir(fspath);
     if (!d) return fail_errno(c->o, HELC_ERR_IO, "cannot open directory", fspath);
+    size_t xmark = c->ex ? helc_excl_mark(c->ex) : 0;
+    if (c->ex && c->o->gitignore) {
+        char *gi = NULL;
+        if (asprintf(&gi, "%s/.gitignore", fspath) >= 0) { helc_excl_load(c->ex, gi, arc); free(gi); }
+    }
     char **names = NULL;
     size_t n = 0, cap = 0;
     struct dirent *de;
@@ -325,7 +332,15 @@ static helc_status add_tree(cctx *c, const char *fspath, const char *arc, int de
     }
     for (size_t i = 0; i < n; i++) free(names[i]);
     free(names);
+    if (c->ex) helc_excl_pop(c->ex, xmark);
     return r;
+}
+
+static int count_cb(void *u, const char *fs, const char *arc, const struct stat *st, int excluded)
+{
+    (void)fs; (void)arc;
+    if (!excluded && S_ISREG(st->st_mode)) *(uint64_t *)u += (uint64_t)st->st_size;
+    return 0;
 }
 
 static uint64_t count_tree(const char *path, int depth)
@@ -423,6 +438,8 @@ static helc_status create_core(const char *const *inputs, int n_inputs, const ch
     cctx c;
     memset(&c, 0, sizeof c);
     c.o = o;
+    c.ex = helc_excl_from_options(o);
+    if (!c.ex && (o->n_exclude || o->n_exclude_from || o->exclude_vcs || o->gitignore)) { rc = o->detail[0] ? HELC_ERR_IO : HELC_ERR_NOMEM; goto done_names; }
     c.algo = o->algo == HELC_ALGO_AUTO ? HELC_ALGO_ZSTD : (int)o->algo;
     c.level = codec_clamp_level(c.algo, o->level);
     c.chunk = chunk;
@@ -489,7 +506,10 @@ static helc_status create_core(const char *const *inputs, int n_inputs, const ch
     if (fwrite(hb, 1, sizeof hb, c.out) != sizeof hb) { rc = fail_errno(o, HELC_ERR_IO, "write error", output); goto fail_out; }
 
     if (o->progress) {
-        for (int i = 0; i < n_inputs; i++) c.total += count_tree(inputs[i], 0);
+        for (int i = 0; i < n_inputs; i++) {
+            if (c.ex) helc_excl_walk(c.ex, inputs[i], tops[i], count_cb, &c.total);
+            else c.total += count_tree(inputs[i], 0);
+        }
     }
 
     c.tls = calloc((size_t)threads, sizeof *c.tls);
@@ -552,6 +572,7 @@ fail_out:
     stats->raw_bytes = c.p_raw;
     free(c.cur);
     free(c.cur_arc);
+    helc_excl_free(c.ex);
     hbuf_free(&c.rec);
     hbuf_free(&c.acc);
     hbuf_free(&c.scratch);

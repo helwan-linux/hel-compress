@@ -140,14 +140,22 @@ The body is a sequence of frames `u32 len, ciphertext[len]`, each carrying up to
 frame has `TAG_FINAL`. A reader must reject a missing final frame (truncation) and trailing bytes after it. The
 plaintext is the original archive, which is then read by its own format.
 
-## Appendix: recovery record (`<archive>.hcr`)
+## Appendix: recovery record (`<archive>.hcr`), version 2
 
-Layout: `head | parity (m * B bytes) | head | u32 headlen` (all integers little endian).
-`head` = magic `\x89HELR\r\n\x1a`, u32 version (1), u64 file size, u32 block size B, u8 k, u8 m,
-then `k+m` u32 CRC32 values (data blocks, then parity blocks), then a CRC32 of everything before it.
-The archive is split into k blocks of B bytes (last one zero padded). Parity block i is
-`XOR_j C[i][j] * data_j` over GF(2^8) (polynomial 0x11d), with the Cauchy matrix
-`C[i][j] = 1 / (i XOR (m + j))`, so any m damaged blocks can be rebuilt. The CRCs identify the damaged blocks.
+Layout: `head | parity blocks | head | u32 headlen` (all integers little endian).
+`head` = magic `\x89HELR\r\n\x1a`, u32 version (2), u64 file size, u32 block size B, u16 pct, u16 kmax,
+then `N+P` u32 CRC32 values (the N data blocks, then the P parity blocks), then a CRC32 of everything before it.
+The head is stored twice (start and end) so one damaged copy does not lose the record.
+
+* Block size B: 4096, doubled while `size / B > 131072`, at most 4 MiB. `N = ceil(size / B)`; the last block is zero padded.
+* `kmax = min(200, floor(25500 / (100 + pct)))`. Stripe count `S = ceil(N / kmax)`.
+* Stripe `s` (0 <= s < S) holds the data blocks `s, s+S, s+2S, ...` (round robin, so a run of neighbouring
+  damaged blocks is spread over many stripes). Let `k_s` be its block count and `m_s = clamp(ceil(k_s * pct / 100), 1, 255 - k_s)`.
+* Parity block `i` (0 <= i < m_s) of stripe `s` is `XOR_j C[i][j] * data_j` over GF(2^8) (polynomial 0x11d), where `j` is the
+  position inside the stripe and `C[i][j] = 1 / (i XOR (m_s + j))` (Cauchy matrix), so any `m_s` damaged blocks of that stripe can be rebuilt.
+  Parity blocks are stored stripe after stripe.
+* The CRCs identify the damaged blocks (an erasure code needs the positions). A repair is built on a copy and only replaces the
+  original after every block verifies again.
 
 ## Appendix: multi-volume
 

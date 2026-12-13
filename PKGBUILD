@@ -1,6 +1,6 @@
 # Maintainer: Saeed Badreldin <saeed@helwanlinux.org>
 pkgname=hel-compress
-pkgver=2.2.0
+pkgver=2.3.0
 pkgrel=1
 pkgdesc="Fast, safe archiver: parallel zstd/xz/deflate/bzip2, Argon2id + XChaCha20-Poly1305 encryption, GTK3 GUI, reads zip/tar/7z/rar"
 arch=('x86_64' 'aarch64')

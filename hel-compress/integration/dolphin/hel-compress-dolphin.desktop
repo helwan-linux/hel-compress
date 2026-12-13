@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/octet-stream;inode/directory;
+Actions=helExtractHere;helExtractFolder;helCompress;helCompressGui;
+X-KDE-Submenu=Helwan Compress
+X-KDE-Submenu[ar]=هيل كومبرس
+Icon=hel-compress
+
+[Desktop Action helExtractHere]
+Name=Extract here
+Name[ar]=استخراج هنا
+Icon=hel-compress
+Exec=hel-fm-action extract-here %F
+
+[Desktop Action helExtractFolder]
+Name=Extract to folder
+Name[ar]=استخراج إلى مجلد
+Icon=hel-compress
+Exec=hel-fm-action extract-folder %F
+
+[Desktop Action helCompress]
+Name=Compress to .hc
+Name[ar]=ضغط إلى .hc
+Icon=hel-compress
+Exec=hel-fm-action compress-quick %F
+
+[Desktop Action helCompressGui]
+Name=Compress with options…
+Name[ar]=ضغط بخيارات…
+Icon=hel-compress
+Exec=hel-fm-action compress-gui %F

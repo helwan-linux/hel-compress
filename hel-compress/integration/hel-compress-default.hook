@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/share/applications/hel-compress.desktop
+
+[Action]
+Description = Making Helwan Compress the default archive application...
+When = PostTransaction
+Exec = /usr/bin/hel-compress-set-default

@@ -1,0 +1,41 @@
+#!/bin/sh
+# hel-compress-fm-setup - per-user right-click entries for Nautilus, Caja and Thunar
+# (Nemo, Dolphin and PCManFM get theirs system-wide from the package).
+#   hel-compress-fm-setup install | remove
+SCRIPT_NAMES="Extract here|extract-here
+Extract to folder|extract-folder
+Compress to .hc|compress-quick
+Compress with options|compress-gui"
+
+dirs="${XDG_DATA_HOME:-$HOME/.local/share}/nautilus/scripts $HOME/.config/caja/scripts"
+case $1 in
+install)
+    for d in $dirs; do
+        mkdir -p "$d/Helwan Compress" || continue
+        printf '%s\n' "$SCRIPT_NAMES" | while IFS='|' read -r label mode; do
+            f="$d/Helwan Compress/$label"
+            # Nautilus/Caja pass the selection in NAUTILUS_SCRIPT_SELECTED_FILE_PATHS / CAJA_... (newline separated)
+            cat > "$f" <<EOS
+#!/bin/sh
+paths=\${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-\$CAJA_SCRIPT_SELECTED_FILE_PATHS}
+if [ -n "\$paths" ]; then
+    printf '%s\n' "\$paths" | tr '\n' '\0' | xargs -0 hel-fm-action $mode
+else
+    hel-fm-action $mode "\$@"
+fi
+EOS
+            chmod +x "$f"
+        done
+    done
+    # Thunar custom actions: print the snippet instead of editing uca.xml behind your back
+    echo "Nautilus and Caja: scripts installed (right-click > Scripts > Helwan Compress)."
+    echo "Thunar: Edit > Configure custom actions > add:  hel-fm-action extract-here %F   and   hel-fm-action compress-gui %F"
+    ;;
+remove)
+    for d in $dirs; do
+        printf '%s\n' "$SCRIPT_NAMES" | while IFS='|' read -r label mode; do rm -f -- "$d/Helwan Compress/$label"; done
+        rmdir "$d/Helwan Compress" 2>/dev/null
+    done
+    ;;
+*) echo "usage: $0 install|remove" >&2; exit 2 ;;
+esac

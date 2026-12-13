@@ -1,0 +1,56 @@
+#!/bin/sh
+# hel-compress-set-default - make Helwan Compress the default application for every archive type.
+#   hel-compress-set-default            system-wide: /etc/xdg/mimeapps.list (needs root)
+#   hel-compress-set-default --user     only for the current user (~/.config/mimeapps.list)
+#   hel-compress-set-default --restore put back what the last run replaced
+# Only the [Default Applications] lines for archive types are touched; a backup is kept.
+DESKTOP=hel-compress.desktop
+SHARE=${HEL_SHARE:-/usr/share}
+DB=${HEL_DEFAULTS_DIR:-/var/lib/hel-compress}
+mode=system
+case $1 in --user) mode=user ;; --restore) mode=restore ;; "") ;; *) echo "usage: $0 [--user|--restore]" >&2; exit 2 ;; esac
+
+if [ "$mode" = user ]; then
+    target=${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list
+    bak=${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list.hel-compress-backup
+else
+    target=${HEL_MIMEAPPS:-/etc/xdg/mimeapps.list}
+    bak=$DB/mimeapps.list.backup
+fi
+
+types=$(sed -n 's/^MimeType=//p' "$SHARE/applications/$DESKTOP" 2>/dev/null | tr ';' '\n' | grep -v '^$' | grep -v 'pgp-encrypted')
+[ -n "$types" ] || types=$(sed -n 's/^MimeType=//p' "${HEL_DESKTOP_SRC:-$(dirname "$0")/../hel-compress.desktop}" 2>/dev/null | tr ';' '\n' | grep -v '^$' | grep -v 'pgp-encrypted')
+[ -n "$types" ] || { echo "hel-compress-set-default: cannot find the MIME list ($SHARE/applications/$DESKTOP)" >&2; exit 1; }
+
+if [ "$mode" = restore ]; then
+    [ -f "$bak" ] || { echo "nothing to restore" >&2; exit 1; }
+    cp -- "$bak" "$target" && rm -f -- "$bak"
+    exit $?
+fi
+
+mkdir -p "$(dirname "$target")" "$(dirname "$bak")" 2>/dev/null
+[ -f "$target" ] || : > "$target" 2>/dev/null || { echo "cannot write $target (run as root, or use --user)" >&2; exit 1; }
+[ -f "$bak" ] || cp -- "$target" "$bak"
+
+tmp=$(mktemp "$target.XXXXXX") || exit 1
+# drop our types from the existing [Default Applications] section, keep everything else
+awk -v list="$types" '
+BEGIN { n = split(list, a, "\n"); for (i = 1; i <= n; i++) mine[a[i]] = 1 }
+/^\[/ { sec = $0 }
+{
+    if (sec == "[Default Applications]") {
+        split($0, kv, "=")
+        if (kv[1] in mine) next
+    }
+    print
+}' "$target" > "$tmp"
+if ! grep -q '^\[Default Applications\]' "$tmp"; then printf '\n[Default Applications]\n' >> "$tmp"; fi
+# add our lines right after the section header
+out=$(mktemp "$target.XXXXXX") || exit 1
+awk -v list="$types" -v d="$DESKTOP" '
+{ print }
+/^\[Default Applications\]$/ && !done { n = split(list, a, "\n"); for (i = 1; i <= n; i++) print a[i] "=" d; done = 1 }' "$tmp" > "$out"
+rm -f -- "$tmp"
+chmod 644 "$out"
+mv -- "$out" "$target"
+echo "Helwan Compress is now the default for $(printf '%s\n' "$types" | wc -l) archive types ($target)"

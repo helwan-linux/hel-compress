@@ -131,6 +131,9 @@ typedef struct {
     int level, threads;
     uint64_t chunk, split;
     int recovery;
+    const char *charset, *into;
+    const char *excl[256], *exclf[32];
+    int nexcl, nexclf, excl_vcs, gitignore, no_autorepair;
     const char *only[64];
     int nonly;
     helc_kdf kdf;
@@ -192,6 +195,10 @@ static void apply_common(const cli_t *c, helc_options *o)
     o->smart_store = !c->no_smart;
     o->solid = !c->no_solid;
     o->progress = cli_progress;
+    o->charset = c->charset;
+    o->exclude = c->excl; o->n_exclude = c->nexcl;
+    o->exclude_from = c->exclf; o->n_exclude_from = c->nexclf;
+    o->exclude_vcs = c->excl_vcs; o->gitignore = c->gitignore;
     o->split_size = c->split;
     o->recovery = c->recovery;
     o->only = c->nonly ? c->only : NULL;
@@ -317,7 +324,14 @@ static int has_recovery(const char *archive)
 {
     char p[4200];
     helc_recovery_path(archive, p, sizeof p);
-    return access(p, R_OK) == 0;
+    if (access(p, R_OK) == 0) return 1;
+    size_t n = strlen(archive), d = 0;                 /* a volume set: record belongs to the joined name */
+    while (d < n && archive[n - 1 - d] >= '0' && archive[n - 1 - d] <= '9') d++;
+    if (d >= 3 && d < n && archive[n - 1 - d] == '.') {
+        snprintf(p, sizeof p, "%.*s.hcr", (int)(n - d - 1), archive);
+        return access(p, R_OK) == 0;
+    }
+    return 0;
 }
 
 typedef struct { int verbose; } list_ctx;
@@ -355,7 +369,7 @@ static int cmd_read(cli_t *c)
 
     helc_stats st;
     helc_status rc;
-    int attempts = 0;
+    int attempts = 0, repaired_once = 0;
     ui.start = now_s();
     list_ctx lc = { ui.verbose };
     for (;;) {
@@ -364,6 +378,27 @@ static int cmd_read(cli_t *c)
         else if (c->cmd == CMD_TEST) rc = helc_test(archive, &o, &st);
         else rc = helc_list(archive, &o, list_cb, &lc, &st);
 
+        if ((rc == HELC_ERR_CORRUPT || rc == HELC_ERR_TRUNCATED) && c->cmd != CMD_LIST && !c->no_autorepair &&
+            !repaired_once && has_recovery(archive) && !g_intr) {
+            /* a recovery record is next to it: try to repair, then run the command again */
+            repaired_once = 1;
+            clear_progress();
+            fprintf(stderr, "hel-compress: %s\n", tr(T_RS_AUTO));
+            helc_options ro;
+            helc_options_init(&ro);
+            ro.progress = o.progress;
+            int nfix = 0;
+            if (helc_repair(archive, &ro, &nfix) == HELC_OK) {
+                clear_progress();
+                fprintf(stderr, "hel-compress: ");
+                fprintf(stderr, tr(T_RS_FIXED), nfix, archive);
+                fputc('\n', stderr);
+                ui.start = now_s();
+                continue;
+            }
+            clear_progress();
+            fprintf(stderr, "hel-compress: %s\n", ro.detail[0] ? ro.detail : "repair failed");
+        }
         int pw_problem = rc == HELC_ERR_PASSWORD_REQUIRED || rc == HELC_ERR_BAD_PASSWORD;
         if (!pw_problem || fixed || c->noprompt || g_intr) break;
         if (rc == HELC_ERR_BAD_PASSWORD) {
@@ -434,9 +469,19 @@ static int cmd_modify(cli_t *c)
     if (need_archive_password(c, &o, archive) != 0) return EXIT_PASSWORD;
     helc_stats st;
     ui.start = now_s();
-    helc_status rc = c->cmd == CMD_ADD
-        ? helc_update(archive, (const char *const *)c->pos + 1, c->npos - 1, NULL, 0, &o, &st)
-        : helc_update(archive, NULL, 0, (const char *const *)c->pos + 1, c->npos - 1, &o, &st);
+    helc_edit ed;
+    memset(&ed, 0, sizeof ed);
+    const char *const *items = (const char *const *)c->pos + 1;
+    int nit = c->npos - 1;
+    switch (c->cmd) {
+    case CMD_ADD:    ed.add = items; ed.n_add = nit; ed.into = c->into; break;
+    case CMD_MOVE:
+        if (nit < 2) return usage_error("%s", "mv needs: ARCHIVE FROM TO");
+        ed.mv = items; ed.n_mv = nit / 2; break;
+    case CMD_MKDIR:  ed.mkdirs = items; ed.n_mkdirs = nit; break;
+    default:         ed.remove = items; ed.n_remove = nit; break;
+    }
+    helc_status rc = helc_edit_archive(archive, &ed, &o, &st);
     if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
     clear_progress();
     if (!ui.quiet) {
@@ -492,6 +537,7 @@ static int cmd_protect(cli_t *c)
 {
     if (c->npos < 1) return usage_error("%s", tr(T_NEED_ARCHIVE));
     int pct = c->recovery ? c->recovery : 10;
+    if (c->npos >= 2) { char *end; long v = strtol(c->pos[1], &end, 10); if (*end || v < 1 || v > 100) return usage_error(tr(T_BAD_NUM), c->pos[1]); pct = (int)v; }
     helc_options o;
     apply_common(c, &o);
     ui.start = now_s();
@@ -527,12 +573,58 @@ static int cmd_repair(cli_t *c)
             return 0;
         }
     }
-    if (!ui.quiet) { printf(tr(T_RS_DAMAGE), ri.bad_data, ri.bad_parity, ri.parity_shards - ri.bad_parity); putchar('\n'); }
+    if (!ui.quiet) { printf(tr(T_RS_DAMAGE), ri.bad_data, ri.bad_parity, ri.spare_parity); putchar('\n'); }
     int fixed = 0;
     rc = helc_repair(archive, &o, &fixed);
     if (rc != HELC_OK) { print_error(rc, &o); return exit_code(rc); }
     clear_progress();
     if (!ui.quiet) { printf(tr(T_RS_FIXED), fixed, archive); putchar('\n'); }
+    return 0;
+}
+
+static int path_has(const char *prog, char *where, size_t cap)
+{
+    const char *path = getenv("PATH");
+    if (!path) path = "/usr/bin:/bin";
+    char *dup = strdup(path), *save = NULL;
+    int found = 0;
+    for (char *d = strtok_r(dup, ":", &save); d && !found; d = strtok_r(NULL, ":", &save)) {
+        snprintf(where, cap, "%s/%s", *d ? d : ".", prog);
+        if (access(where, X_OK) == 0) found = 1;
+    }
+    free(dup);
+    return found;
+}
+
+/* what is installed, and which formats each missing program would unlock */
+static int cmd_doctor(void)
+{
+    static const struct { const char *prog, *alt, *what; int must; } t[] = {
+        { "7zz", "7z", "7z with encryption and multi-threading", 0 },
+        { "unrar", "rar", "reading .rar", 0 },
+        { "rar", NULL, "creating .rar (non-free)", 0 },
+        { "mksquashfs", NULL, "creating squashfs", 0 },
+        { "unsquashfs", NULL, "reading squashfs", 0 },
+        { "gpg", NULL, "gpg encryption / .gpg files", 0 },
+        { "lrzip", NULL, "lrzip streams", 0 },
+        { "brotli", NULL, "brotli (also built in)", 0 },
+        { "notify-send", NULL, "desktop notifications from file-manager actions", 0 },
+        { "cp", NULL, "adding into archive folders (GUI/--into)", 1 },
+    };
+    printf("Helwan Compress %s\n\n", HELC_VERSION_STRING);
+    int missing = 0;
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        char w[4300];
+        int ok = path_has(t[i].prog, w, sizeof w);
+        const char *shown = t[i].prog;
+        if (!ok && t[i].alt && path_has(t[i].alt, w, sizeof w)) { ok = 1; shown = t[i].alt; }
+        printf("  %-12s %-8s %s%s%s\n", shown, ok ? "found" : "missing", t[i].what, ok ? "  " : "", ok ? w : "");
+        if (!ok) missing++;
+    }
+    int n = helc_format_count(), avail = 0;
+    for (int i = 0; i < n; i++) if (helc_format_at(i)->available) avail++;
+    printf("\n%d of %d formats available for creating.\n", avail, n);
+    if (missing) printf("Install the missing programs above to unlock more formats and features.\n");
     return 0;
 }
 
@@ -557,7 +649,7 @@ static void cmd_formats(void)
 }
 
 /* ------------------------------------------------------------------ */
-enum { OPT_ENCRYPTION = 999, OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD, OPT_SPLIT, OPT_RECOVERY };
+enum { OPT_ENCRYPTION = 999, OPT_CHUNK = 1000, OPT_PWFILE, OPT_PWSTDIN, OPT_KDF, OPT_NOSMART, OPT_NOSOLID, OPT_NOPROMPT, OPT_LANG, OPT_DECRYPT, OPT_PASSWORD, OPT_SPLIT, OPT_RECOVERY, OPT_CHARSET, OPT_EXCLUDE, OPT_EXCLUDE_FROM, OPT_EXCLUDE_VCS, OPT_GITIGNORE, OPT_INTO, OPT_NOAUTOREPAIR };
 
 static const struct option long_opts[] = {
     { "output", required_argument, 0, 'o' },
@@ -575,6 +667,13 @@ static const struct option long_opts[] = {
     { "password-stdin", no_argument, 0, OPT_PWSTDIN },
     { "password", required_argument, 0, OPT_PASSWORD },
     { "split", required_argument, 0, OPT_SPLIT },
+    { "charset", required_argument, 0, OPT_CHARSET },
+    { "exclude", required_argument, 0, OPT_EXCLUDE },
+    { "exclude-from", required_argument, 0, OPT_EXCLUDE_FROM },
+    { "exclude-vcs", no_argument, 0, OPT_EXCLUDE_VCS },
+    { "gitignore", no_argument, 0, OPT_GITIGNORE },
+    { "into", required_argument, 0, OPT_INTO },
+    { "no-auto-repair", no_argument, 0, OPT_NOAUTOREPAIR },
     { "recovery", required_argument, 0, OPT_RECOVERY },
     { "only", required_argument, 0, 'i' },
     { "force", no_argument, 0, 'f' },
@@ -665,6 +764,19 @@ int main(int argc, char **argv)
             if (c.nonly >= 64) return usage_error("%s", "too many --only patterns");
             c.only[c.nonly++] = optarg;
             break;
+        case OPT_CHARSET: c.charset = optarg; break;
+        case OPT_EXCLUDE:
+            if (c.nexcl >= 256) return usage_error("%s", "too many --exclude patterns (use --exclude-from FILE)");
+            c.excl[c.nexcl++] = optarg;
+            break;
+        case OPT_EXCLUDE_FROM:
+            if (c.nexclf >= 32) return usage_error("%s", "too many --exclude-from files");
+            c.exclf[c.nexclf++] = optarg;
+            break;
+        case OPT_EXCLUDE_VCS: c.excl_vcs = 1; break;
+        case OPT_GITIGNORE: c.gitignore = 1; break;
+        case OPT_INTO: c.into = optarg; break;
+        case OPT_NOAUTOREPAIR: c.no_autorepair = 1; break;
         case OPT_SPLIT:
             if (parse_size(optarg, &c.split) != 0 || c.split < 1024) {
                 fprintf(stderr, "hel-compress: ");
@@ -711,11 +823,12 @@ int main(int argc, char **argv)
     int rc;
     switch (c.cmd) {
     case CMD_COMPRESS: rc = cmd_compress(&c); break;
-    case CMD_ADD: case CMD_REMOVE: rc = cmd_modify(&c); break;
+    case CMD_ADD: case CMD_REMOVE: case CMD_MOVE: case CMD_MKDIR: rc = cmd_modify(&c); break;
     case CMD_SPLIT: rc = cmd_split(&c); break;
     case CMD_JOIN: rc = cmd_join(&c); break;
     case CMD_PROTECT: rc = cmd_protect(&c); break;
     case CMD_REPAIR: rc = cmd_repair(&c); break;
+    case CMD_DOCTOR: rc = cmd_doctor(); break;
     default: rc = cmd_read(&c); break;
     }
     if (pw_set) explicit_bzero(pwbuf, sizeof pwbuf);

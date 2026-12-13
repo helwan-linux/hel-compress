@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Action
+Name=Helwan Compress
+Name[ar]=هيل كومبرس
+Icon=hel-compress
+Profiles=extract;compress;compressgui;
+
+[X-Action-Profile extract]
+MimeTypes=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;application/x-compressed-tar;application/x-zstd-compressed-tar;application/x-xz-compressed-tar;application/x-bzip2-compressed-tar;application/x-helwan-compress;application/x-helwan-encrypted;application/vnd.squashfs;application/x-cpio;
+Exec=hel-fm-action extract-here %F
+Name=Extract here (Helwan Compress)
+Name[ar]=استخراج هنا (هيل كومبرس)
+
+[X-Action-Profile compress]
+MimeTypes=all/allfiles;inode/directory;
+Exec=hel-fm-action compress-quick %F
+Name=Compress to .hc (Helwan Compress)
+Name[ar]=ضغط إلى .hc (هيل كومبرس)
+
+[X-Action-Profile compressgui]
+MimeTypes=all/allfiles;inode/directory;
+Exec=hel-fm-action compress-gui %F
+Name=Compress with options… (Helwan Compress)
+Name[ar]=ضغط بخيارات… (هيل كومبرس)

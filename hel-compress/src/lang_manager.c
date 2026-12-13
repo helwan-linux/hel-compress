@@ -32,6 +32,9 @@ static const struct { const char *word; command_t cmd; } words[] = {
     /* modify / volumes / recovery */
     { "add", CMD_ADD }, { "a", CMD_ADD }, { "update", CMD_ADD }, { "u", CMD_ADD }, { "اضافة", CMD_ADD }, { "أضف", CMD_ADD },
     { "rm", CMD_REMOVE }, { "remove", CMD_REMOVE }, { "delete", CMD_REMOVE }, { "حذف", CMD_REMOVE }, { "احذف", CMD_REMOVE },
+    { "mv", CMD_MOVE }, { "move", CMD_MOVE }, { "rename", CMD_MOVE }, { "نقل", CMD_MOVE }, { "انقل", CMD_MOVE }, { "اعادة_تسمية", CMD_MOVE },
+    { "mkdir", CMD_MKDIR }, { "مجلد", CMD_MKDIR }, { "انشئ_مجلد", CMD_MKDIR },
+    { "doctor", CMD_DOCTOR }, { "تشخيص", CMD_DOCTOR },
     { "split", CMD_SPLIT }, { "تقسيم", CMD_SPLIT }, { "قسم", CMD_SPLIT },
     { "join", CMD_JOIN }, { "دمج", CMD_JOIN },
     { "protect", CMD_PROTECT }, { "حماية", CMD_PROTECT }, { "احمي", CMD_PROTECT },

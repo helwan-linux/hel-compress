@@ -10,7 +10,7 @@
 #include <glib/gstdio.h>
 #include <sys/stat.h>
 
-typedef enum { JOB_CREATE, JOB_EXTRACT, JOB_TEST, JOB_LIST, JOB_ADD, JOB_REMOVE, JOB_PROTECT, JOB_REPAIR } job_kind;
+typedef enum { JOB_CREATE, JOB_EXTRACT, JOB_TEST, JOB_LIST, JOB_ADD, JOB_REMOVE, JOB_PROTECT, JOB_REPAIR, JOB_RENAME, JOB_MKDIR } job_kind;
 
 typedef struct { char *path; guint64 size; int kind; } row_t;
 
@@ -24,6 +24,12 @@ typedef struct {
     char **only;                 /* archive paths for selective extract / remove */
     int n_only, percent, fixed;
     char *preview;               /* extract one file to a temp dir, then open it */
+    char *into;                  /* add: archive folder that receives the items */
+    char **mv; int n_mv;         /* rename: from,to pairs */
+    char **mkdirs; int n_mk;
+    char **excl; int n_excl;     /* create: exclude patterns */
+    int excl_vcs, gitignore;
+    char *charset;               /* names in old archives */
     helc_options o;
     helc_stats st;
     helc_status result;
@@ -52,6 +58,11 @@ struct App {
     GtkTreeModel *x_filtered;
     GtkWidget *split, *recovery;
     GPtrArray *tmpdirs;              /* preview directories, removed on exit */
+    /* browsing */
+    char *cwd;                       /* folder shown inside the archive ("" = root) */
+    GtkWidget *x_path, *x_up, *x_charset;
+    GtkTreeModel *x_sorted;
+    GtkWidget *excl_entry, *excl_vcs, *excl_gi;
     Job *job;
 };
 
@@ -126,6 +137,7 @@ static void job_free(Job *j)
     g_strfreev(j->inputs);
     g_free(j->output); g_free(j->archive); g_free(j->dest); g_free(j->cur);
     g_strfreev(j->only); g_free(j->preview);
+    g_free(j->into); g_strfreev(j->mv); g_strfreev(j->mkdirs); g_strfreev(j->excl); g_free(j->charset);
     if (j->rows) {
         for (guint i = 0; i < j->rows->len; i++) { row_t *r = g_ptr_array_index(j->rows, i); g_free(r->path); g_free(r); }
         g_ptr_array_free(j->rows, TRUE);
@@ -158,6 +170,9 @@ static int job_list_cb(const helc_entry *e, void *u)
 }
 
 static gboolean job_finished(gpointer data);
+static void update_nav(App *a);
+static void go_to(App *a, const char *dir);
+static char *parent_of(const char *p);
 static void open_archive_list(App *a);
 static GtkWidget *label_row(const char *text, GtkWidget *w);
 
@@ -171,7 +186,27 @@ static gpointer job_thread(gpointer data)
         j->o.n_only = j->n_only;
         j->result = helc_extract(j->archive, j->dest, &j->o, &j->st);
         break;
-    case JOB_ADD:     j->result = helc_update(j->archive, (const char *const *)j->inputs, j->n_inputs, NULL, 0, &j->o, &j->st); break;
+    case JOB_ADD: {
+        helc_edit e;
+        memset(&e, 0, sizeof e);
+        e.add = (const char *const *)j->inputs; e.n_add = j->n_inputs; e.into = j->into;
+        j->result = helc_edit_archive(j->archive, &e, &j->o, &j->st);
+        break;
+    }
+    case JOB_RENAME: {
+        helc_edit e;
+        memset(&e, 0, sizeof e);
+        e.mv = (const char *const *)j->mv; e.n_mv = j->n_mv;
+        j->result = helc_edit_archive(j->archive, &e, &j->o, &j->st);
+        break;
+    }
+    case JOB_MKDIR: {
+        helc_edit e;
+        memset(&e, 0, sizeof e);
+        e.mkdirs = (const char *const *)j->mkdirs; e.n_mkdirs = j->n_mk;
+        j->result = helc_edit_archive(j->archive, &e, &j->o, &j->st);
+        break;
+    }
     case JOB_REMOVE:  j->result = helc_update(j->archive, NULL, 0, (const char *const *)j->only, j->n_only, &j->o, &j->st); break;
     case JOB_PROTECT: j->result = helc_protect(j->archive, j->percent, &j->o); break;
     case JOB_REPAIR:  j->result = helc_repair(j->archive, &j->o, &j->fixed); break;
@@ -220,7 +255,7 @@ static gboolean job_finished(gpointer data)
     char *msg = NULL;
     int relist = 0;
     char *open_after = NULL;
-    if (j->result == HELC_OK && (j->kind == JOB_ADD || j->kind == JOB_REMOVE)) {
+    if (j->result == HELC_OK && (j->kind == JOB_ADD || j->kind == JOB_REMOVE || j->kind == JOB_RENAME || j->kind == JOB_MKDIR)) {
         msg = g_strdup(tr(T_G_UPDATED));
         relist = 1;
     } else if (j->result == HELC_OK && j->kind == JOB_PROTECT) {
@@ -251,14 +286,33 @@ static gboolean job_finished(gpointer data)
             msg = g_strdup(tr(T_G_ALL_OK));
         } else {
             gtk_list_store_clear(a->list_store);
+            GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
             for (guint i = 0; i < j->rows->len; i++) {
                 row_t *r = g_ptr_array_index(j->rows, i);
+                char *norm = g_strdup(r->path);
+                size_t nl = strlen(norm);
+                while (nl > 1 && norm[nl - 1] == '/') norm[--nl] = 0;
+                /* folders that exist only implicitly (zip/7z without folder entries) */
+                for (char *sl = strchr(norm, '/'); sl; sl = strchr(sl + 1, '/')) {
+                    char *par = g_strndup(norm, (gsize)(sl - norm));
+                    if (*par && !g_hash_table_contains(seen, par)) {
+                        g_hash_table_add(seen, g_strdup(par));
+                        GtkTreeIter pit;
+                        gtk_list_store_append(a->list_store, &pit);
+                        gtk_list_store_set(a->list_store, &pit, 0, par, 1, "", 2, HELC_ENTRY_DIR, -1);
+                    }
+                    g_free(par);
+                }
+                if (g_hash_table_contains(seen, norm)) { g_free(norm); continue; }
                 char sz[32] = "";
                 if (r->kind == HELC_ENTRY_FILE) fmt_size(r->size, sz, sizeof sz);
                 GtkTreeIter it;
                 gtk_list_store_append(a->list_store, &it);
-                gtk_list_store_set(a->list_store, &it, 0, r->path, 1, sz, 2, r->kind, -1);
+                gtk_list_store_set(a->list_store, &it, 0, norm, 1, sz, 2, r->kind, -1);
+                g_hash_table_add(seen, norm);
             }
+            g_hash_table_destroy(seen);
+            update_nav(a);
             msg = g_strdup_printf(tr(T_SUM_LIST), (unsigned long long)j->st.files, (unsigned long long)j->st.dirs,
                                   (unsigned long long)j->st.symlinks, s1);
         }
@@ -489,6 +543,23 @@ static void on_start_compress(GtkButton *b, gpointer data)
         j->o.recovery = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(a->recovery));
     }
     if (enc) { j->password = g_strdup(p1); j->o.password = j->password; }
+    {
+        const char *ex = gtk_entry_get_text(GTK_ENTRY(a->excl_entry));
+        gchar **parts = g_strsplit_set(ex, ",\n", -1);
+        GPtrArray *pa = g_ptr_array_new();
+        for (int k = 0; parts[k]; k++) {
+            char *t = g_strstrip(g_strdup(parts[k]));
+            if (*t) g_ptr_array_add(pa, t); else g_free(t);
+        }
+        g_strfreev(parts);
+        j->n_excl = (int)pa->len;
+        g_ptr_array_add(pa, NULL);
+        j->excl = (char **)g_ptr_array_free(pa, FALSE);
+        j->o.exclude = (const char *const *)j->excl;
+        j->o.n_exclude = j->n_excl;
+        j->o.exclude_vcs = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(a->excl_vcs));
+        j->o.gitignore = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(a->excl_gi));
+    }
     start_job(a, j);
 }
 
@@ -508,6 +579,11 @@ static Job *make_archive_job(App *a, job_kind k)
     j->o.overwrite = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(a->overwrite));
     const char *pw = gtk_entry_get_text(GTK_ENTRY(a->x_pw));
     if (*pw) { j->password = g_strdup(pw); j->o.password = j->password; }
+    if (a->x_charset) {
+        char *cs = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(a->x_charset));
+        if (cs && *cs && strcmp(cs, tr(T_G_AUTO)) != 0) { j->charset = cs; j->o.charset = j->charset; }
+        else g_free(cs);
+    }
     return j;
 }
 
@@ -591,7 +667,8 @@ static void on_row_activated(GtkTreeView *v, GtkTreePath *p, GtkTreeViewColumn *
     char *path = NULL;
     int kind = 0;
     gtk_tree_model_get(m, &it, 0, &path, 2, &kind, -1);
-    if (path && kind == HELC_ENTRY_FILE && !a->job) preview_path(a, path);
+    if (path && kind == HELC_ENTRY_DIR) go_to(a, path);
+    else if (path && kind == HELC_ENTRY_FILE && !a->job) preview_path(a, path);
     g_free(path);
 }
 
@@ -600,21 +677,121 @@ static void on_filter_changed(GtkSearchEntry *e, gpointer d)
     gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(((App *)d)->x_filtered));
 }
 
+static char *parent_of(const char *p)
+{
+    const char *sl = strrchr(p, '/');
+    return sl ? g_strndup(p, (gsize)(sl - p)) : g_strdup("");
+}
+
 static gboolean row_visible(GtkTreeModel *m, GtkTreeIter *it, gpointer d)
 {
     App *a = d;
-    const char *q = gtk_entry_get_text(GTK_ENTRY(a->x_filter));
-    if (!*q) return TRUE;
     char *p = NULL;
     gtk_tree_model_get(m, it, 0, &p, -1);
-    gboolean ok = TRUE;
-    if (p) {
+    if (!p) return FALSE;
+    const char *q = gtk_entry_get_text(GTK_ENTRY(a->x_filter));
+    gboolean ok;
+    if (*q) {                                  /* searching: flat results over the whole archive */
         char *fp = g_utf8_casefold(p, -1), *fq = g_utf8_casefold(q, -1);
         ok = strstr(fp, fq) != NULL;
         g_free(fp); g_free(fq);
-        g_free(p);
+    } else {
+        char *par = parent_of(p);
+        ok = !strcmp(par, a->cwd ? a->cwd : "");
+        g_free(par);
     }
+    g_free(p);
     return ok;
+}
+
+static void update_nav(App *a)
+{
+    gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(a->x_filtered));
+    char *t = g_strdup_printf("%s/%s", tr(T_G_ROOT), a->cwd ? a->cwd : "");
+    size_t n = strlen(t);
+    if (n > 1 && t[n - 1] == '/') t[n - 1] = 0;
+    gtk_label_set_text(GTK_LABEL(a->x_path), t);
+    g_free(t);
+    gtk_widget_set_sensitive(a->x_up, a->cwd && *a->cwd);
+}
+
+static void go_to(App *a, const char *dir)
+{
+    g_free(a->cwd);
+    a->cwd = g_strdup(dir);
+    update_nav(a);
+}
+
+static void on_up(GtkButton *b, gpointer d)
+{
+    App *a = d;
+    if (!a->cwd || !*a->cwd) return;
+    char *par = parent_of(a->cwd);
+    go_to(a, par);
+    g_free(par);
+}
+
+static gboolean on_view_key(GtkWidget *w, GdkEventKey *ev, gpointer d)
+{
+    if (ev->keyval == GDK_KEY_BackSpace || (ev->keyval == GDK_KEY_Up && (ev->state & GDK_MOD1_MASK))) {
+        on_up(NULL, d);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_charset_changed(GtkComboBox *c, gpointer d)
+{
+    App *a = d;
+    if (*gtk_entry_get_text(GTK_ENTRY(a->arc_entry)) && !a->job) open_archive_list(a);
+}
+
+static void on_name_data(GtkTreeViewColumn *col, GtkCellRenderer *cell, GtkTreeModel *m, GtkTreeIter *it, gpointer d)
+{
+    App *a = d;
+    char *p = NULL;
+    gtk_tree_model_get(m, it, 0, &p, -1);
+    const char *shown = p ? p : "";
+    if (p && !*gtk_entry_get_text(GTK_ENTRY(a->x_filter))) {
+        const char *sl = strrchr(p, '/');
+        if (sl) shown = sl + 1;
+    }
+    g_object_set(cell, "text", shown, NULL);
+    g_free(p);
+}
+
+static void on_icon_data(GtkTreeViewColumn *col, GtkCellRenderer *cell, GtkTreeModel *m, GtkTreeIter *it, gpointer d)
+{
+    char *p = NULL;
+    int kind = 0;
+    gtk_tree_model_get(m, it, 0, &p, 2, &kind, -1);
+    if (kind == HELC_ENTRY_DIR) g_object_set(cell, "icon-name", "folder", NULL);
+    else if (kind == HELC_ENTRY_SYMLINK) g_object_set(cell, "icon-name", "emblem-symbolic-link", NULL);
+    else {
+        char *ct = g_content_type_guess(p ? p : "", NULL, 0, NULL);
+        GIcon *ic = g_content_type_get_icon(ct);
+        g_object_set(cell, "gicon", ic, NULL);
+        g_object_unref(ic);
+        g_free(ct);
+    }
+    g_free(p);
+}
+
+static int sort_rows(GtkTreeModel *m, GtkTreeIter *x, GtkTreeIter *y, gpointer d)
+{
+    char *px = NULL, *py = NULL;
+    int kx = 0, ky = 0;
+    gtk_tree_model_get(m, x, 0, &px, 2, &kx, -1);
+    gtk_tree_model_get(m, y, 0, &py, 2, &ky, -1);
+    int dx = kx == HELC_ENTRY_DIR, dy = ky == HELC_ENTRY_DIR, r;
+    if (dx != dy) r = dy - dx;
+    else {
+        char *fx = g_utf8_casefold(px ? px : "", -1), *fy = g_utf8_casefold(py ? py : "", -1);
+        r = g_utf8_collate(fx, fy);
+        g_free(fx); g_free(fy);
+    }
+    g_free(px); g_free(py);
+    return r;
 }
 
 static void choose_for_archive(App *a, gboolean folders)
@@ -682,6 +859,242 @@ static void on_protect(GtkMenuItem *m, gpointer d)
 
 static void on_repair(GtkMenuItem *m, gpointer d) { run_archive_job(d, JOB_REPAIR); }
 
+
+/* ---- rename / new folder ---- */
+static char *ask_text(App *a, const char *title, const char *initial)
+{
+    GtkWidget *dlg = gtk_dialog_new_with_buttons(title, GTK_WINDOW(a->win), GTK_DIALOG_MODAL,
+                                                 tr(T_G_CANCEL), GTK_RESPONSE_CANCEL, tr(T_G_START), GTK_RESPONSE_OK, NULL);
+    GtkWidget *e = gtk_entry_new();
+    gtk_entry_set_text(GTK_ENTRY(e), initial ? initial : "");
+    gtk_entry_set_activates_default(GTK_ENTRY(e), TRUE);
+    gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
+    gtk_widget_set_size_request(e, 380, -1);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    gtk_box_pack_start(GTK_BOX(box), label_row(tr(T_G_NAME_PROMPT), e), FALSE, FALSE, 4);
+    gtk_widget_show_all(dlg);
+    char *out = NULL;
+    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_OK) {
+        const char *t = gtk_entry_get_text(GTK_ENTRY(e));
+        if (*t) out = g_strdup(t);
+    }
+    gtk_widget_destroy(dlg);
+    return out;
+}
+
+static void on_new_folder(GtkMenuItem *m, gpointer d)
+{
+    App *a = d;
+    char *name = ask_text(a, tr(T_G_NEW_FOLDER), "");
+    if (!name) return;
+    Job *j = make_archive_job(a, JOB_MKDIR);
+    if (!j) { g_free(name); return; }
+    j->mkdirs = g_new0(char *, 2);
+    j->mkdirs[0] = a->cwd && *a->cwd ? g_strdup_printf("%s/%s", a->cwd, name) : g_strdup(name);
+    j->n_mk = 1;
+    g_free(name);
+    start_job(a, j);
+}
+
+static void on_rename(GtkMenuItem *m, gpointer d)
+{
+    App *a = d;
+    int n;
+    char **sel = selected_paths(a, &n, FALSE);
+    if (n != 1) { g_strfreev(sel); show_status(a, JOB_EXTRACT, tr(T_G_ONE_ITEM)); return; }
+    char *nn = ask_text(a, tr(T_G_RENAME), sel[0]);       /* the full path: editing it can also move the item */
+    if (!nn || !strcmp(nn, sel[0])) { g_free(nn); g_strfreev(sel); return; }
+    Job *j = make_archive_job(a, JOB_RENAME);
+    if (!j) { g_free(nn); g_strfreev(sel); return; }
+    j->mv = g_new0(char *, 3);
+    j->mv[0] = g_strdup(sel[0]);
+    j->mv[1] = nn;
+    j->n_mv = 1;
+    g_strfreev(sel);
+    start_job(a, j);
+}
+
+/* ---- properties ---- */
+static void on_props(GtkMenuItem *m, gpointer d)
+{
+    App *a = d;
+    const char *arc = gtk_entry_get_text(GTK_ENTRY(a->arc_entry));
+    if (!*arc) { show_status(a, JOB_EXTRACT, tr(T_G_NO_ARCHIVE)); return; }
+    helc_info info;
+    memset(&info, 0, sizeof info);
+    helc_probe(arc, &info);
+    GStatBuf sb;
+    guint64 asz = 0;
+    if (g_stat(arc, &sb) == 0) asz = (guint64)sb.st_size;
+    guint64 raw = 0, files = 0, dirs = 0;
+    GtkTreeModel *ls = GTK_TREE_MODEL(a->list_store);
+    GtkTreeIter it;
+    for (gboolean ok = gtk_tree_model_get_iter_first(ls, &it); ok; ok = gtk_tree_model_iter_next(ls, &it)) {
+        char *sz = NULL; int kind = 0;
+        gtk_tree_model_get(ls, &it, 1, &sz, 2, &kind, -1);
+        if (kind == HELC_ENTRY_DIR) dirs++; else files++;
+        g_free(sz);
+    }
+    (void)raw;
+    const helc_format_info *fi = helc_format_for_filename(arc);
+    char as[32];
+    fmt_size(asz, as, sizeof as);
+    char rec[4300];
+    helc_recovery_path(arc, rec, sizeof rec);
+    char *txt = g_strdup_printf("%s: %s\n%s: %s\n%s: %llu files, %llu folders\n%s: %s\n%s: %s",
+        tr(T_G_P_FORMAT), fi ? fi->name : (info.is_native ? "hc" : "?"),
+        tr(T_G_P_ENC), info.encrypted ? tr(T_G_YES) : tr(T_G_NO),
+        tr(T_G_P_ENTRIES), (unsigned long long)files, (unsigned long long)dirs,
+        tr(T_G_P_ARC), as,
+        tr(T_G_P_REC), g_file_test(rec, G_FILE_TEST_EXISTS) ? tr(T_G_YES) : tr(T_G_NO));
+    GtkWidget *dlg = gtk_message_dialog_new(GTK_WINDOW(a->win), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", arc);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dlg), "%s", txt);
+    gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+    g_free(txt);
+}
+
+/* ---- extract synchronously to a temp dir (drag out, edit) ---- */
+static char *extract_to_temp(App *a, char **paths, int n, helc_status *rcp)
+{
+    char *tmp = g_dir_make_tmp("helc-drag-XXXXXX", NULL);
+    if (!tmp) return NULL;
+    g_ptr_array_add(a->tmpdirs, tmp);
+    helc_options o;
+    helc_options_init(&o);
+    o.overwrite = 1;
+    const char *pw = gtk_entry_get_text(GTK_ENTRY(a->x_pw));
+    if (*pw) o.password = pw;
+    char *cs = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(a->x_charset));
+    if (cs && *cs && strcmp(cs, tr(T_G_AUTO)) != 0) o.charset = cs;
+    o.only = (const char *const *)paths;
+    o.n_only = n;
+    const char *arc = gtk_entry_get_text(GTK_ENTRY(a->arc_entry));
+    helc_status rc = helc_extract(arc, tmp, &o, NULL);
+    g_free(cs);
+    if (rcp) *rcp = rc;
+    return rc == HELC_OK ? tmp : NULL;
+}
+
+/* drag out of the archive window: the selected items are unpacked and handed over as files */
+static void on_drag_data_get(GtkWidget *w, GdkDragContext *ctx, GtkSelectionData *sd, guint info, guint time, gpointer d)
+{
+    App *a = d;
+    int n;
+    char **sel = selected_paths(a, &n, FALSE);
+    if (n < 1) { g_strfreev(sel); return; }
+    helc_status rc;
+    char *tmp = extract_to_temp(a, sel, n, &rc);
+    if (tmp) {
+        GPtrArray *uris = g_ptr_array_new_with_free_func(g_free);
+        for (int i = 0; i < n; i++) {
+            gboolean covered = FALSE;                    /* skip items inside another selected folder */
+            for (int k = 0; k < n && !covered; k++) {
+                size_t kl = strlen(sel[k]);
+                if (k != i && !strncmp(sel[i], sel[k], kl) && sel[i][kl] == '/') covered = TRUE;
+            }
+            if (covered) continue;
+            char *f = g_build_filename(tmp, sel[i], NULL);
+            g_ptr_array_add(uris, g_filename_to_uri(f, NULL, NULL));
+            g_free(f);
+        }
+        g_ptr_array_add(uris, NULL);
+        gtk_selection_data_set_uris(sd, (gchar **)uris->pdata);
+        g_ptr_array_free(uris, TRUE);
+    } else if (rc == HELC_ERR_PASSWORD_REQUIRED || rc == HELC_ERR_BAD_PASSWORD) {
+        gtk_widget_show(a->x_pw_row);
+    }
+    g_strfreev(sel);
+}
+
+/* ---- edit a file inside the archive; every save goes back into it ---- */
+typedef struct {
+    App *a;
+    char *arcpath, *file;
+    GFileMonitor *mon;
+    guint timer;
+    gint64 mtime;
+    gint64 size;
+} Watch;
+
+static gboolean watch_push(gpointer data)
+{
+    Watch *w = data;
+    App *a = w->a;
+    if (a->job) return G_SOURCE_CONTINUE;                      /* busy: try again in a moment */
+    w->timer = 0;
+    GStatBuf sb;
+    if (g_stat(w->file, &sb) != 0) return G_SOURCE_REMOVE;
+    if ((gint64)sb.st_mtime == w->mtime && (gint64)sb.st_size == w->size) return G_SOURCE_REMOVE;
+    w->mtime = (gint64)sb.st_mtime;
+    w->size = (gint64)sb.st_size;
+    Job *j = make_archive_job(a, JOB_ADD);
+    if (!j) return G_SOURCE_REMOVE;
+    j->inputs = g_new0(char *, 2);
+    j->inputs[0] = g_strdup(w->file);
+    j->n_inputs = 1;
+    char *par = parent_of(w->arcpath);
+    if (*par) j->into = par; else g_free(par);
+    start_job(a, j);
+    return G_SOURCE_REMOVE;
+}
+
+static void watch_event(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent ev, gpointer data)
+{
+    Watch *w = data;
+    if (ev != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT && ev != G_FILE_MONITOR_EVENT_CREATED &&
+        ev != G_FILE_MONITOR_EVENT_MOVED_IN && ev != G_FILE_MONITOR_EVENT_RENAMED) return;
+    char *want = g_path_get_basename(w->file);
+    char *bn = g_file_get_basename(f);
+    gboolean mine = !strcmp(bn, want);
+    g_free(bn);
+    if (!mine && other) {                                  /* editors save to a temp name, then rename over the file */
+        bn = g_file_get_basename(other);
+        mine = !strcmp(bn, want);
+        g_free(bn);
+    }
+    g_free(want);
+    if (!mine) return;
+    if (w->timer) g_source_remove(w->timer);
+    w->timer = g_timeout_add(900, watch_push, w);             /* let the editor finish writing */
+}
+
+static void on_edit_entry(GtkMenuItem *m, gpointer d)
+{
+    App *a = d;
+    int n;
+    char **sel = selected_paths(a, &n, TRUE);
+    if (n != 1) { g_strfreev(sel); show_status(a, JOB_EXTRACT, tr(T_G_ONE_FILE)); return; }
+    helc_status rc;
+    char *tmp = extract_to_temp(a, sel, 1, &rc);
+    if (!tmp) {
+        if (rc == HELC_ERR_PASSWORD_REQUIRED || rc == HELC_ERR_BAD_PASSWORD) { gtk_widget_show(a->x_pw_row); show_status(a, JOB_EXTRACT, tr(T_G_PW_NEEDED)); }
+        else show_status(a, JOB_EXTRACT, tr_status(rc));
+        g_strfreev(sel);
+        return;
+    }
+    Watch *w = g_new0(Watch, 1);
+    w->a = a;
+    w->arcpath = g_strdup(sel[0]);
+    w->file = g_build_filename(tmp, sel[0], NULL);
+    GStatBuf sb;
+    if (g_stat(w->file, &sb) == 0) { w->mtime = (gint64)sb.st_mtime; w->size = (gint64)sb.st_size; }
+    char *dir = g_path_get_dirname(w->file);
+    GFile *gd = g_file_new_for_path(dir);
+    w->mon = g_file_monitor_directory(gd, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+    if (w->mon) g_signal_connect(w->mon, "changed", G_CALLBACK(watch_event), w);
+    g_object_unref(gd);
+    g_free(dir);
+    char *uri = g_filename_to_uri(w->file, NULL, NULL);
+    if (uri) gtk_show_uri_on_window(GTK_WINDOW(a->win), uri, GDK_CURRENT_TIME, NULL);
+    g_free(uri);
+    char *msg = g_strdup_printf(tr(T_G_EDITING), sel[0]);
+    show_status(a, JOB_EXTRACT, msg);
+    g_free(msg);
+    g_strfreev(sel);
+}
+
 static void rm_rf_glib(const char *path)
 {
     GStatBuf sb;
@@ -712,6 +1125,8 @@ static void open_archive(App *a, const char *path)
     char *dir = g_path_get_dirname(path);
     gtk_entry_set_text(GTK_ENTRY(a->dest_entry), dir);
     g_free(dir);
+    g_free(a->cwd);
+    a->cwd = g_strdup("");
     gtk_stack_set_visible_child_name(GTK_STACK(a->stack), "extract");
     gtk_widget_hide(a->x_pw_row);
     gtk_entry_set_text(GTK_ENTRY(a->x_pw), "");
@@ -745,6 +1160,7 @@ static void on_browse_dest(GtkButton *b, gpointer data)
 }
 
 /* ------------------------------------------------------------------ */
+static int looks_like_archive(const char *p);
 static void on_drop(GtkWidget *w, GdkDragContext *ctx, gint x, gint y, GtkSelectionData *sd,
                     guint info, guint time, gpointer data)
 {
@@ -752,13 +1168,47 @@ static void on_drop(GtkWidget *w, GdkDragContext *ctx, gint x, gint y, GtkSelect
     gchar **uris = gtk_selection_data_get_uris(sd);
     if (uris) {
         gboolean on_extract_page = !strcmp(gtk_stack_get_visible_child_name(GTK_STACK(a->stack)), "extract");
+        GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
         for (int i = 0; uris[i]; i++) {
             char *f = g_filename_from_uri(uris[i], NULL, NULL);
-            if (!f) continue;
-            if (on_extract_page) { open_archive(a, f); g_free(f); break; }
-            add_input(a, f);
-            g_free(f);
+            if (f) g_ptr_array_add(files, f);
         }
+        if (files->len) {
+            if (!on_extract_page) {
+                for (guint i = 0; i < files->len; i++) add_input(a, g_ptr_array_index(files, i));
+            } else {
+                const char *cur = gtk_entry_get_text(GTK_ENTRY(a->arc_entry));
+                const char *first = g_ptr_array_index(files, 0);
+                gboolean can_add = *cur && !a->job;
+                int choice = GTK_RESPONSE_REJECT;                 /* REJECT = open, ACCEPT = add */
+                if (!can_add) choice = GTK_RESPONSE_REJECT;
+                else {
+                    gboolean arc_like = files->len == 1 && looks_like_archive(first);
+                    char *where = g_strdup(a->cwd && *a->cwd ? a->cwd : tr(T_G_ROOT));
+                    char *q = g_strdup_printf(tr(T_G_ADD_HERE), (int)files->len, where);
+                    GtkWidget *dlg = gtk_message_dialog_new(GTK_WINDOW(a->win), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
+                                                            GTK_BUTTONS_NONE, "%s", q);
+                    gtk_dialog_add_button(GTK_DIALOG(dlg), tr(T_G_CANCEL), GTK_RESPONSE_CANCEL);
+                    if (arc_like) gtk_dialog_add_button(GTK_DIALOG(dlg), tr(T_G_OPEN_IT), GTK_RESPONSE_REJECT);
+                    gtk_dialog_add_button(GTK_DIALOG(dlg), tr(T_G_ADD_IT), GTK_RESPONSE_ACCEPT);
+                    choice = gtk_dialog_run(GTK_DIALOG(dlg));
+                    gtk_widget_destroy(dlg);
+                    g_free(q); g_free(where);
+                }
+                if (choice == GTK_RESPONSE_REJECT) open_archive(a, first);
+                else if (choice == GTK_RESPONSE_ACCEPT) {
+                    Job *j = make_archive_job(a, JOB_ADD);
+                    if (j) {
+                        j->inputs = g_new0(char *, files->len + 1);
+                        for (guint i = 0; i < files->len; i++) j->inputs[i] = g_strdup(g_ptr_array_index(files, i));
+                        j->n_inputs = (int)files->len;
+                        if (a->cwd && *a->cwd) j->into = g_strdup(a->cwd);
+                        start_job(a, j);
+                    }
+                }
+            }
+        }
+        g_ptr_array_free(files, TRUE);
         g_strfreev(uris);
     }
     gtk_drag_finish(ctx, TRUE, FALSE, time);
@@ -853,6 +1303,19 @@ static GtkWidget *build_compress_page(App *a)
     a->recovery = gtk_spin_button_new_with_range(0, 100, 1);
     gtk_box_pack_start(GTK_BOX(page), label_row(tr(T_G_RECOVERY), a->recovery), FALSE, FALSE, 0);
 
+    {
+        GtkWidget *ex = gtk_expander_new(tr(T_G_ADV));
+        GtkWidget *eb = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        a->excl_entry = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(a->excl_entry), "*.o, node_modules/, *.log, !keep.log");
+        a->excl_vcs = gtk_check_button_new_with_label(tr(T_G_EXCL_VCS));
+        a->excl_gi = gtk_check_button_new_with_label(tr(T_G_GITIGNORE));
+        gtk_box_pack_start(GTK_BOX(eb), label_row(tr(T_G_EXCLUDE), a->excl_entry), FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(eb), a->excl_vcs, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(eb), a->excl_gi, FALSE, FALSE, 0);
+        gtk_container_add(GTK_CONTAINER(ex), eb);
+        gtk_box_pack_start(GTK_BOX(page), ex, FALSE, FALSE, 0);
+    }
     a->out_entry = gtk_entry_new();
     GtkWidget *orow = label_row(tr(T_G_OUTPUT), a->out_entry);
     gtk_box_pack_start(GTK_BOX(orow), button(tr(T_G_BROWSE), G_CALLBACK(on_browse_out), a), FALSE, FALSE, 0);
@@ -898,15 +1361,43 @@ static GtkWidget *build_extract_page(App *a)
     a->x_filter = gtk_search_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(a->x_filter), tr(T_G_FILTER));
     gtk_box_pack_start(GTK_BOX(page), a->x_filter, FALSE, FALSE, 0);
+    a->cwd = g_strdup("");
+    a->x_up = button(tr(T_G_UP), G_CALLBACK(on_up), a);
+    a->x_path = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(a->x_path), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(a->x_path), PANGO_ELLIPSIZE_START);
+    {
+        GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_pack_start(GTK_BOX(nav), a->x_up, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(nav), a->x_path, TRUE, TRUE, 0);
+        gtk_box_pack_start(GTK_BOX(page), nav, FALSE, FALSE, 0);
+    }
     a->list_store = gtk_list_store_new(3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_INT);
     a->x_filtered = gtk_tree_model_filter_new(GTK_TREE_MODEL(a->list_store), NULL);
     gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(a->x_filtered), row_visible, a, NULL);
+    a->x_sorted = gtk_tree_model_sort_new_with_model(a->x_filtered);
+    gtk_tree_sortable_set_default_sort_func(GTK_TREE_SORTABLE(a->x_sorted), sort_rows, a, NULL);
+    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(a->x_sorted), GTK_TREE_SORTABLE_DEFAULT_SORT_COLUMN_ID, GTK_SORT_ASCENDING);
     g_signal_connect(a->x_filter, "search-changed", G_CALLBACK(on_filter_changed), a);
-    GtkWidget *view = gtk_tree_view_new_with_model(a->x_filtered);
+    GtkWidget *view = gtk_tree_view_new_with_model(a->x_sorted);
     a->x_view = view;
     gtk_tree_selection_set_mode(gtk_tree_view_get_selection(GTK_TREE_VIEW(view)), GTK_SELECTION_MULTIPLE);
     g_signal_connect(view, "row-activated", G_CALLBACK(on_row_activated), a);
-    GtkTreeViewColumn *c0 = gtk_tree_view_column_new_with_attributes(tr(T_G_NAME), gtk_cell_renderer_text_new(), "text", 0, NULL);
+    g_signal_connect(view, "key-press-event", G_CALLBACK(on_view_key), a);
+    GtkTreeViewColumn *c0 = gtk_tree_view_column_new();
+    gtk_tree_view_column_set_title(c0, tr(T_G_NAME));
+    {
+        GtkCellRenderer *ir = gtk_cell_renderer_pixbuf_new(), *tr0 = gtk_cell_renderer_text_new();
+        gtk_tree_view_column_pack_start(c0, ir, FALSE);
+        gtk_tree_view_column_pack_start(c0, tr0, TRUE);
+        gtk_tree_view_column_set_cell_data_func(c0, ir, on_icon_data, a, NULL);
+        gtk_tree_view_column_set_cell_data_func(c0, tr0, on_name_data, a, NULL);
+    }
+    {   /* drag the selection out of the window to unpack it somewhere */
+        GtkTargetEntry te = { (gchar *)"text/uri-list", 0, 0 };
+        gtk_drag_source_set(view, GDK_BUTTON1_MASK, &te, 1, GDK_ACTION_COPY);
+        g_signal_connect(view, "drag-data-get", G_CALLBACK(on_drag_data_get), a);
+    }
     gtk_tree_view_column_set_expand(c0, TRUE);
     gtk_tree_view_append_column(GTK_TREE_VIEW(view), c0);
     gtk_tree_view_append_column(GTK_TREE_VIEW(view),
@@ -922,6 +1413,12 @@ static GtkWidget *build_extract_page(App *a)
     gtk_box_pack_start(GTK_BOX(page), r2, FALSE, FALSE, 0);
     a->overwrite = gtk_check_button_new_with_label(tr(T_G_OVERWRITE));
     gtk_box_pack_start(GTK_BOX(page), a->overwrite, FALSE, FALSE, 0);
+    a->x_charset = gtk_combo_box_text_new();
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(a->x_charset), tr(T_G_AUTO));
+    for (int i = 0; helc_charsets[i]; i++) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(a->x_charset), helc_charsets[i]);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(a->x_charset), 0);
+    g_signal_connect(a->x_charset, "changed", G_CALLBACK(on_charset_changed), a);
+    gtk_box_pack_start(GTK_BOX(page), label_row(tr(T_G_NAME_ENC), a->x_charset), FALSE, FALSE, 0);
 
     a->x_bar = gtk_progress_bar_new();
     gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(a->x_bar), TRUE);
@@ -940,8 +1437,10 @@ static GtkWidget *build_extract_page(App *a)
         GtkWidget *menu = gtk_menu_new();
         struct { tr_id id; GCallback cb; } items[] = {
             { T_G_ADD_TO, G_CALLBACK(on_add_to_files) }, { T_G_ADD_FOLDER_TO, G_CALLBACK(on_add_to_folder) },
-            { T_G_DELETE_SEL, G_CALLBACK(on_delete_selected) }, { T_G_PROTECT, G_CALLBACK(on_protect) },
-            { T_G_REPAIR, G_CALLBACK(on_repair) } };
+            { T_G_DELETE_SEL, G_CALLBACK(on_delete_selected) }, { T_G_NEW_FOLDER, G_CALLBACK(on_new_folder) },
+            { T_G_RENAME, G_CALLBACK(on_rename) }, { T_G_EDIT, G_CALLBACK(on_edit_entry) },
+            { T_G_PROTECT, G_CALLBACK(on_protect) }, { T_G_REPAIR, G_CALLBACK(on_repair) },
+            { T_G_PROPS, G_CALLBACK(on_props) } };
         for (size_t i = 0; i < sizeof items / sizeof *items; i++) {
             GtkWidget *mi = gtk_menu_item_new_with_label(tr(items[i].id));
             g_signal_connect(mi, "activate", items[i].cb, a);

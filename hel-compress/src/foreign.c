@@ -99,6 +99,7 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
     dirlist_t dirs = { 0 };
     helc_status rc = HELC_OK;
     int fd = -1;
+    namedec_t nd = { { 0 } };
     uint64_t last_report = 0;
     int reported = 0;
 
@@ -118,8 +119,12 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
         if (r == ARCHIVE_EOF) break;
         if (r < ARCHIVE_WARN) { rc = map_error(a, o, HELC_ERR_CORRUPT); goto out; }
 
+        char decoded[2048];
         const char *p = archive_entry_pathname_utf8(e);
-        if (!p) p = archive_entry_pathname(e);
+        if (!p || !helc_valid_utf8(p)) {
+            const char *rawp = archive_entry_pathname(e);
+            p = helc_decode_name(&nd, rawp ? rawp : p, o->charset, decoded, sizeof decoded);
+        }
         char rawname[1024];
         if (archive_format(a) == ARCHIVE_FORMAT_RAW) {
             /* "report.txt.gz" -> "report.txt" */
@@ -203,6 +208,13 @@ helc_status foreign_run(foreign_mode mode, const char *path, const char *outdir,
                 r = archive_read_data_block(a, &buf, &len, &off);
                 if (r == ARCHIVE_EOF) break;
                 if (r < ARCHIVE_WARN) { rc = map_error(a, o, HELC_ERR_CORRUPT); goto out; }
+                if (r == ARCHIVE_WARN) {
+                    /* libarchive reports a failed checksum or a wrong size as a warning: when it
+                     * happens while reading file data that is damage, not a nuisance */
+                    const char *wm = archive_error_string(a);
+                    rc = fail(o, HELC_ERR_CORRUPT, "%s: %s", archive_entry_pathname(e) ? archive_entry_pathname(e) : "entry", wm ? wm : "data is damaged");
+                    goto out;
+                }
                 if (o->max_bytes && st->raw_bytes + len > o->max_bytes) {
                     rc = fail(o, HELC_ERR_LIMIT, "extracted size exceeds the configured limit");
                     goto out;

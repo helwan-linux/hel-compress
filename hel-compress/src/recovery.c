@@ -1,13 +1,19 @@
 /*
- * recovery.c - recovery records: Reed-Solomon erasure coding over GF(256).
+ * recovery.c - recovery records: Reed-Solomon erasure coding over GF(256), version 2.
  *
- * The archive is viewed as k equal "data shards" of B bytes (the last one zero padded).
- * m parity shards are computed with a Cauchy matrix, so ANY m damaged shards (data or parity)
- * can be rebuilt. Every shard has a CRC32 in the sidecar, which tells us which ones are
- * damaged (an erasure code needs to know the positions).
+ * The archive is cut into N blocks of B bytes (the last one zero padded). Blocks are dealt into
+ * S "stripes" round-robin (stripe s holds blocks s, s+S, s+2S ...), each stripe holding at most
+ * `kmax` blocks. Every stripe gets its own Cauchy Reed-Solomon parity: m_s = ceil(k_s * pct / 100)
+ * parity blocks, so ANY m_s damaged blocks of that stripe (data or parity) can be rebuilt.
+ * Because neighbouring blocks belong to different stripes, a burst of damage (a bad sector run,
+ * a truncated download) is spread over many stripes and costs each only a block or two: with
+ * 5% redundancy a damaged run of about 5% of the whole file can be repaired, not only
+ * "5% of the blocks anywhere".
+ * Every block has a CRC32 in the sidecar so we know which blocks are damaged (an erasure code
+ * needs the positions).
  *
- * Sidecar "<archive>.hcr":   head | parity (m*B) | head | u32 headlen
- *   head = magic(8) ver(4) file_size(8) B(4) k(2) m(2) crc[k+m](4 each) headcrc(4)
+ * Sidecar "<archive>.hcr":   head | parity blocks (stripe after stripe) | head | u32 headlen
+ *   head = magic(8) ver(4) file_size(8) B(4) pct(2) kmax(2) crc[N+P](4 each) headcrc(4)
  * The head is stored twice so that damage to one copy does not lose the record.
  */
 #include "internal.h"
@@ -20,10 +26,9 @@
 #include <zlib.h>
 
 #define RS_MAGIC "\x89HELR\r\n\x1a"
-#define RS_VER 1
-#define STRIP (64u * 1024)
-#define RS_MAXK 128
-#define RS_FIXED 26             /* magic 8 + ver 4 + size 8 + B 4 + k 2 + m 2 */
+#define RS_VER 2
+#define RS_FIXED 28             /* magic 8 + ver 4 + size 8 + B 4 + pct 2 + kmax 2 */
+#define RS_MAXN (1u << 22)      /* sanity bound on the block count */
 
 static uint8_t gf_exp[512], gf_log[256];
 static uint8_t gf_mul_t[256][256];
@@ -58,13 +63,62 @@ static void mul_acc(uint8_t *dst, const uint8_t *src, uint8_t c, size_t n)
 /* Cauchy coefficient of parity row i for data shard j (m parity rows) */
 static uint8_t coef(int m, int i, int j) { return gf_inv((uint8_t)(i ^ (m + j))); }
 
+
 typedef struct {
     uint64_t size;
     uint32_t B;
-    int k, m;
-    uint32_t *crc;          /* k + m */
+    int pct, kmax;
+    uint64_t N;             /* data blocks */
+    uint32_t S;             /* stripes */
+    uint64_t P;             /* parity blocks */
+    uint32_t *crc;          /* N + P */
+    uint32_t *pbase;        /* first parity index of each stripe */
     size_t headlen;
 } rhead;
+
+static void rh_free(rhead *h) { free(h->crc); free(h->pbase); h->crc = NULL; h->pbase = NULL; }
+
+/* blocks in stripe s */
+static int stripe_k(const rhead *h, uint32_t s) { return (int)((h->N - s + h->S - 1) / h->S); }
+static int stripe_m(int k, int pct)
+{
+    int m = (k * pct + 99) / 100;
+    if (m < 1) m = 1;
+    if (m > 255 - k) m = 255 - k;
+    return m;
+}
+
+/* derive N, S, P, pbase from size/B/pct/kmax */
+static int geometry(rhead *h)
+{
+    if (h->B == 0 || h->size == 0 || h->kmax < 1 || h->kmax > 254 || h->pct < 1 || h->pct > 100) return -1;
+    h->N = (h->size + h->B - 1) / h->B;
+    if (h->N > RS_MAXN) return -1;
+    h->S = (uint32_t)((h->N + (uint64_t)h->kmax - 1) / (uint64_t)h->kmax);
+    h->pbase = malloc(sizeof(uint32_t) * ((size_t)h->S + 1));
+    if (!h->pbase) return -1;
+    uint64_t p = 0;
+    for (uint32_t s = 0; s < h->S; s++) {
+        h->pbase[s] = (uint32_t)p;
+        p += (uint64_t)stripe_m(stripe_k(h, s), h->pct);
+    }
+    h->pbase[h->S] = (uint32_t)p;
+    h->P = p;
+    h->headlen = RS_FIXED + 4u * (size_t)(h->N + h->P) + 4;
+    return 0;
+}
+
+static void choose_params(rhead *h, int percent)
+{
+    uint32_t B = 4096;
+    while (B < (4u << 20) && h->size / B > 131072u) B <<= 1;
+    h->B = B;
+    h->pct = percent;
+    int kmax = 255 * 100 / (100 + percent);
+    if (kmax > 200) kmax = 200;
+    if (kmax < 1) kmax = 1;
+    h->kmax = kmax;
+}
 
 void helc_recovery_path(const char *archive, char *out, size_t cap) { snprintf(out, cap, "%s.hcr", archive); }
 int rs_sidecar_exists(const char *archive)
@@ -74,34 +128,41 @@ int rs_sidecar_exists(const char *archive)
     return access(p, R_OK) == 0;
 }
 
-static size_t head_len(int k, int m) { return RS_FIXED + 4u * (size_t)(k + m) + 4; }
-
 static void head_encode(const rhead *h, uint8_t *b)
 {
     memcpy(b, RS_MAGIC, 8);
     put_u32(b + 8, RS_VER);
     put_u64(b + 12, h->size);
     put_u32(b + 20, h->B);
-    b[24] = (uint8_t)h->k; b[25] = (uint8_t)h->m;           /* k, m <= 255 */
-    for (int i = 0; i < h->k + h->m; i++) put_u32(b + RS_FIXED + 4 * i, h->crc[i]);
-    size_t n = RS_FIXED + 4u * (size_t)(h->k + h->m);
+    b[24] = (uint8_t)(h->pct >> 8); b[25] = (uint8_t)h->pct;
+    b[26] = (uint8_t)(h->kmax >> 8); b[27] = (uint8_t)h->kmax;
+    size_t n = RS_FIXED + 4u * (size_t)(h->N + h->P);
+    for (uint64_t i = 0; i < h->N + h->P; i++) put_u32(b + RS_FIXED + 4 * i, h->crc[i]);
     put_u32(b + n, (uint32_t)crc32(0, b, (uInt)n));
+}
+
+/* parse the fixed part, derive the geometry; the caller then checks avail >= headlen */
+static int head_fixed(const uint8_t *b, size_t avail, rhead *h)
+{
+    memset(h, 0, sizeof *h);
+    if (avail < RS_FIXED || memcmp(b, RS_MAGIC, 8) != 0 || get_u32(b + 8) != RS_VER) return -1;
+    h->size = get_u64(b + 12);
+    h->B = get_u32(b + 20);
+    h->pct = (b[24] << 8) | b[25];
+    h->kmax = (b[26] << 8) | b[27];
+    if (geometry(h) != 0) { rh_free(h); return -1; }
+    return 0;
 }
 
 static int head_decode(const uint8_t *b, size_t avail, rhead *h)
 {
-    if (avail < RS_FIXED + 4 || memcmp(b, RS_MAGIC, 8) != 0 || get_u32(b + 8) != RS_VER) return -1;
-    h->size = get_u64(b + 12);
-    h->B = get_u32(b + 20);
-    h->k = b[24]; h->m = b[25];
-    if (h->k < 1 || h->m < 1 || h->k + h->m > 255 || h->B == 0 || h->size == 0) return -1;
-    size_t n = RS_FIXED + 4u * (size_t)(h->k + h->m);
-    if (avail < n + 4 || get_u32(b + n) != (uint32_t)crc32(0, b, (uInt)n)) return -1;
-    h->crc = malloc(sizeof(uint32_t) * (size_t)(h->k + h->m));
-    if (!h->crc) return -1;
-    for (int i = 0; i < h->k + h->m; i++) h->crc[i] = get_u32(b + RS_FIXED + 4 * i);
-    h->headlen = n + 4;
-    if ((uint64_t)h->B * (uint64_t)h->k < h->size || (uint64_t)h->B * (uint64_t)(h->k - 1) >= h->size) { free(h->crc); h->crc = NULL; return -1; }
+    if (head_fixed(b, avail, h) != 0) return -1;
+    if (avail < h->headlen) { rh_free(h); return -1; }
+    size_t n = h->headlen - 4;
+    if (get_u32(b + n) != (uint32_t)crc32(0, b, (uInt)n)) { rh_free(h); return -1; }
+    h->crc = malloc(sizeof(uint32_t) * (size_t)(h->N + h->P));
+    if (!h->crc) { rh_free(h); return -1; }
+    for (uint64_t i = 0; i < h->N + h->P; i++) h->crc[i] = get_u32(b + RS_FIXED + 4 * i);
     return 0;
 }
 
@@ -129,16 +190,20 @@ static int pwrite_full(int fd, const void *buf, size_t n, uint64_t off)
     return 0;
 }
 
-/* read data strip of shard j at offset off (zero padded past EOF of the declared size) */
-static int read_strip(int fd, const rhead *h, int j, uint32_t off, uint32_t len, uint8_t *dst)
+/* data block j, zero padded past the declared size (a short read stays zero => CRC mismatch) */
+static int read_block(int fd, const rhead *h, uint64_t j, uint8_t *dst)
 {
-    memset(dst, 0, len);
-    uint64_t pos = (uint64_t)j * h->B + off;
+    memset(dst, 0, h->B);
+    uint64_t pos = j * h->B;
     if (pos >= h->size) return 0;
-    size_t want = len;
+    size_t want = h->B;
     if (pos + want > h->size) want = (size_t)(h->size - pos);
-    ssize_t r = pread_full(fd, dst, want, pos);
-    return r < 0 ? -1 : 0;           /* short read: stays zero => CRC mismatch => shard is bad */
+    return pread_full(fd, dst, want, pos) < 0 ? -1 : 0;
+}
+static int read_parity(int sfd, const rhead *h, uint64_t p, uint8_t *dst)
+{
+    memset(dst, 0, h->B);
+    return pread_full(sfd, dst, h->B, h->headlen + p * h->B) < 0 ? -1 : 0;
 }
 
 static int progress(helc_options *o, uint64_t done, uint64_t total, const char *what)
@@ -162,22 +227,15 @@ helc_status helc_protect(const char *archive, int percent, helc_options *o)
         close(fd);
         return fail(o, HELC_ERR_INVALID_ARG, "not a non-empty regular file: %s", archive);
     }
-    rhead h = {0};
+    rhead h;
+    memset(&h, 0, sizeof h);
     h.size = (uint64_t)sb.st_size;
-    uint64_t k = (h.size + 4095) / 4096;
-    if (k > RS_MAXK) k = RS_MAXK;
-    h.k = (int)k;
-    h.B = (uint32_t)((h.size + k - 1) / k);
-    if (h.B < 1) h.B = 1;
-    int m = (h.k * percent + 99) / 100;
-    if (m < 1) m = 1;
-    if (m > 255 - h.k) m = 255 - h.k;
-    h.m = m;
-    h.crc = calloc((size_t)(h.k + h.m), sizeof(uint32_t));
-    h.headlen = head_len(h.k, h.m);
-    uint8_t *data = malloc((size_t)h.k * STRIP), *par = malloc((size_t)h.m * STRIP);
+    choose_params(&h, percent);
+    if (geometry(&h) != 0) { close(fd); return fail(o, HELC_ERR_LIMIT, "file too large for a recovery record"); }
+    h.crc = calloc((size_t)(h.N + h.P), sizeof(uint32_t));
     uint8_t *hb = malloc(h.headlen);
-    if (!h.crc || !data || !par || !hb) { free(h.crc); free(data); free(par); free(hb); close(fd); return HELC_ERR_NOMEM; }
+    uint8_t *data = malloc((size_t)h.kmax * h.B), *par = malloc((size_t)255 * h.B);
+    if (!h.crc || !hb || !data || !par) { rh_free(&h); free(hb); free(data); free(par); close(fd); return HELC_ERR_NOMEM; }
 
     char path[4200], tmp[4300];
     helc_recovery_path(archive, path, sizeof path);
@@ -186,138 +244,146 @@ helc_status helc_protect(const char *archive, int percent, helc_options *o)
     helc_status rc = HELC_OK;
     if (out < 0) { rc = fail_errno(o, HELC_ERR_IO, "cannot create", path); goto done; }
 
-    uint64_t work = 0, total = (uint64_t)h.B * (uint64_t)h.k;
-    for (uint32_t off = 0; off < h.B && rc == HELC_OK; off += STRIP) {
-        uint32_t len = h.B - off < STRIP ? h.B - off : STRIP;
-        for (int j = 0; j < h.k; j++) {
-            if (read_strip(fd, &h, j, off, len, data + (size_t)j * STRIP) != 0) { rc = fail_errno(o, HELC_ERR_IO, "read error", archive); break; }
-            h.crc[j] = (uint32_t)crc32(h.crc[j], data + (size_t)j * STRIP, len);
+    for (uint32_t s = 0; s < h.S && rc == HELC_OK; s++) {
+        int k = stripe_k(&h, s), m = (int)(h.pbase[s + 1] - h.pbase[s]);
+        for (int j = 0; j < k; j++) {
+            uint64_t blk = (uint64_t)s + (uint64_t)j * h.S;
+            if (read_block(fd, &h, blk, data + (size_t)j * h.B) != 0) { rc = fail_errno(o, HELC_ERR_IO, "read error", archive); break; }
+            h.crc[blk] = (uint32_t)crc32(0, data + (size_t)j * h.B, h.B);
         }
         if (rc != HELC_OK) break;
-        memset(par, 0, (size_t)h.m * STRIP);
-        for (int i = 0; i < h.m; i++)
-            for (int j = 0; j < h.k; j++)
-                mul_acc(par + (size_t)i * STRIP, data + (size_t)j * STRIP, coef(h.m, i, j), len);
-        for (int i = 0; i < h.m; i++) {
-            h.crc[h.k + i] = (uint32_t)crc32(h.crc[h.k + i], par + (size_t)i * STRIP, len);
-            if (pwrite_full(out, par + (size_t)i * STRIP, len, h.headlen + (uint64_t)i * h.B + off) != 0) { rc = fail_errno(o, HELC_ERR_IO, "write error", path); break; }
+        memset(par, 0, (size_t)m * h.B);
+        for (int i = 0; i < m; i++)
+            for (int j = 0; j < k; j++)
+                mul_acc(par + (size_t)i * h.B, data + (size_t)j * h.B, coef(m, i, j), h.B);
+        for (int i = 0; i < m; i++) {
+            uint64_t pi = h.pbase[s] + (uint64_t)i;
+            h.crc[h.N + pi] = (uint32_t)crc32(0, par + (size_t)i * h.B, h.B);
+            if (pwrite_full(out, par + (size_t)i * h.B, h.B, h.headlen + pi * h.B) != 0) { rc = fail_errno(o, HELC_ERR_IO, "write error", path); break; }
         }
-        work += (uint64_t)len * (uint64_t)h.k;
-        if (rc == HELC_OK && progress(o, work, total, "recovery")) rc = HELC_ERR_CANCELLED;
+        if (rc == HELC_OK && progress(o, (uint64_t)(s + 1), h.S, "recovery")) rc = HELC_ERR_CANCELLED;
     }
     if (rc == HELC_OK) {
         head_encode(&h, hb);
-        uint64_t tail = h.headlen + (uint64_t)h.m * h.B;
+        uint64_t tail = h.headlen + h.P * h.B;
         uint8_t hl[4];
         put_u32(hl, (uint32_t)h.headlen);
         if (pwrite_full(out, hb, h.headlen, 0) != 0 || pwrite_full(out, hb, h.headlen, tail) != 0 ||
             pwrite_full(out, hl, 4, tail + h.headlen) != 0 || fsync(out) != 0)
             rc = fail_errno(o, HELC_ERR_IO, "write error", path);
     }
-    close(out);
+    if (out >= 0) close(out);
     if (rc == HELC_OK) {
         chmod(tmp, 0644);
         if (rename(tmp, path) != 0) rc = fail_errno(o, HELC_ERR_IO, "cannot create", path);
     }
-    if (rc != HELC_OK) unlink(tmp);
+    if (rc != HELC_OK && out >= 0) unlink(tmp);
 done:
-    free(h.crc); free(data); free(par); free(hb);
+    rh_free(&h); free(hb); free(data); free(par);
     close(fd);
     return rc;
 }
 
 /* ------------------------------------------------------------------ */
-static helc_status load_head(const char *archive, rhead *h, int *sfd, helc_options *o)
+static helc_status load_head(const char *recbase, rhead *h, int *sfd, helc_options *o)
 {
     char path[4200];
-    helc_recovery_path(archive, path, sizeof path);
+    helc_recovery_path(recbase, path, sizeof path);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return fail(o, HELC_ERR_IO, "no recovery record found (%s)", path);
     struct stat sb;
     if (fstat(fd, &sb) != 0) { close(fd); return HELC_ERR_IO; }
-    size_t cap = 4u + RS_FIXED + 4u * 255 + 4;
-    uint8_t *b = malloc(cap);
-    if (!b) { close(fd); return HELC_ERR_NOMEM; }
     memset(h, 0, sizeof *h);
-    ssize_t n = pread_full(fd, b, cap, 0);
-    int ok = n > 0 && head_decode(b, (size_t)n, h) == 0;
-    if (ok && (uint64_t)sb.st_size < h->headlen + (uint64_t)h->m * h->B) { free(h->crc); h->crc = NULL; ok = 0; }
+    int ok = 0;
+    uint8_t fixed[RS_FIXED];
+    if (pread_full(fd, fixed, sizeof fixed, 0) == (ssize_t)sizeof fixed && head_fixed(fixed, sizeof fixed, h) == 0) {
+        size_t hl = h->headlen;
+        rh_free(h);
+        uint8_t *b = malloc(hl);
+        if (b && pread_full(fd, b, hl, 0) == (ssize_t)hl && head_decode(b, hl, h) == 0 &&
+            (uint64_t)sb.st_size >= h->headlen + h->P * h->B) ok = 1;
+        else rh_free(h);
+        free(b);
+    }
     if (!ok && sb.st_size > 8) {                      /* try the copy at the end */
-        uint8_t hl[4];
-        if (pread_full(fd, hl, 4, (uint64_t)sb.st_size - 4) == 4) {
-            uint32_t L = get_u32(hl);
-            if (L >= RS_FIXED + 8 && L <= cap && (uint64_t)L + 4 <= (uint64_t)sb.st_size) {
-                n = pread_full(fd, b, L, (uint64_t)sb.st_size - 4 - L);
-                if (n == (ssize_t)L && head_decode(b, L, h) == 0) ok = 1;
+        uint8_t hlb[4];
+        if (pread_full(fd, hlb, 4, (uint64_t)sb.st_size - 4) == 4) {
+            uint64_t L = get_u32(hlb);
+            if (L >= RS_FIXED + 8 && L + 4 <= (uint64_t)sb.st_size) {
+                uint8_t *b = malloc((size_t)L);
+                if (b && pread_full(fd, b, (size_t)L, (uint64_t)sb.st_size - 4 - L) == (ssize_t)L && head_decode(b, (size_t)L, h) == 0) ok = 1;
+                free(b);
             }
         }
     }
-    free(b);
     if (!ok) { close(fd); return fail(o, HELC_ERR_CORRUPT, "the recovery record itself is damaged beyond use"); }
     *sfd = fd;
     return HELC_OK;
 }
 
-/* flags[i] = 1 if shard i (data 0..k-1, parity k..k+m-1) is damaged */
-static helc_status scan(int afd, int sfd, const rhead *h, uint8_t *flags, helc_options *o, int *bad_d, int *bad_p)
+/* flags[i] = 1 if block i (data 0..N-1, parity N..N+P-1) is damaged */
+static helc_status scan(int afd, int sfd, const rhead *h, uint8_t *flags, helc_options *o, uint64_t *bad_d, uint64_t *bad_p)
 {
-    uint32_t *c = calloc((size_t)(h->k + h->m), sizeof(uint32_t));
-    uint8_t *buf = malloc(STRIP);
-    if (!c || !buf) { free(c); free(buf); return HELC_ERR_NOMEM; }
+    uint8_t *buf = malloc(h->B);
+    if (!buf) return HELC_ERR_NOMEM;
     helc_status rc = HELC_OK;
-    uint64_t done = 0, total = (uint64_t)h->B * (uint64_t)(h->k + h->m);
-    for (int s = 0; s < h->k + h->m && rc == HELC_OK; s++) {
-        for (uint32_t off = 0; off < h->B; off += STRIP) {
-            uint32_t len = h->B - off < STRIP ? h->B - off : STRIP;
-            if (s < h->k) {
-                if (read_strip(afd, h, s, off, len, buf) != 0) { rc = HELC_ERR_IO; break; }
-            } else {
-                memset(buf, 0, len);
-                if (pread_full(sfd, buf, len, h->headlen + (uint64_t)(s - h->k) * h->B + off) < 0) { rc = HELC_ERR_IO; break; }
-            }
-            c[s] = (uint32_t)crc32(c[s], buf, len);
-            done += len;
-        }
-        if (rc == HELC_OK && progress(o, done, total, "verify")) rc = HELC_ERR_CANCELLED;
-    }
     *bad_d = *bad_p = 0;
-    if (rc == HELC_OK)
-        for (int s = 0; s < h->k + h->m; s++) {
-            flags[s] = c[s] != h->crc[s];
-            if (flags[s]) { if (s < h->k) (*bad_d)++; else (*bad_p)++; }
-        }
-    free(c); free(buf);
+    uint64_t tot = h->N + h->P;
+    for (uint64_t i = 0; i < tot && rc == HELC_OK; i++) {
+        int r = i < h->N ? read_block(afd, h, i, buf) : read_parity(sfd, h, i - h->N, buf);
+        if (r != 0) { rc = HELC_ERR_IO; break; }
+        flags[i] = (uint32_t)crc32(0, buf, h->B) != h->crc[i];
+        if (flags[i]) { if (i < h->N) (*bad_d)++; else (*bad_p)++; }
+        if ((i & 255) == 0 && progress(o, i, tot, i < h->N ? "verify" : "verify")) rc = HELC_ERR_CANCELLED;
+    }
+    free(buf);
     return rc;
 }
 
-helc_status helc_recovery_check(const char *archive, helc_recovery_info *info, helc_options *o)
+/* can every stripe rebuild its damaged blocks? also counts spare parity */
+static int stripes_ok(const rhead *h, const uint8_t *flags, uint64_t *spare)
+{
+    int ok = 1;
+    uint64_t sp = 0;
+    for (uint32_t s = 0; s < h->S; s++) {
+        int k = stripe_k(h, s), m = (int)(h->pbase[s + 1] - h->pbase[s]), bd = 0, bp = 0;
+        for (int j = 0; j < k; j++) bd += flags[(uint64_t)s + (uint64_t)j * h->S];
+        for (int i = 0; i < m; i++) bp += flags[h->N + h->pbase[s] + (uint32_t)i];
+        if (bd > m - bp) ok = 0;
+        sp += (uint64_t)(m - bp);
+    }
+    if (spare) *spare = sp;
+    return ok;
+}
+
+static helc_status check_core(const char *archive, const char *recbase, helc_recovery_info *info, helc_options *o)
 {
     helc_options local;
     if (!o) { helc_options_init(&local); o = &local; }
     gf_init();
     rhead h;
     int sfd;
-    helc_status rc = load_head(archive, &h, &sfd, o);
+    helc_status rc = load_head(recbase, &h, &sfd, o);
     if (rc != HELC_OK) return rc;
     int afd = open(archive, O_RDONLY | O_CLOEXEC);
-    if (afd < 0) { close(sfd); free(h.crc); return fail_errno(o, HELC_ERR_IO, "cannot open", archive); }
-    uint8_t *flags = calloc((size_t)(h.k + h.m), 1);
-    int bd = 0, bp = 0;
+    if (afd < 0) { close(sfd); rh_free(&h); return fail_errno(o, HELC_ERR_IO, "cannot open", archive); }
+    uint8_t *flags = calloc((size_t)(h.N + h.P), 1);
+    uint64_t bd = 0, bp = 0, spare = 0;
     rc = flags ? scan(afd, sfd, &h, flags, o, &bd, &bp) : HELC_ERR_NOMEM;
-    struct stat sb;
-    int size_off = fstat(afd, &sb) == 0 && (uint64_t)sb.st_size != h.size;
     if (rc == HELC_OK && info) {
         memset(info, 0, sizeof *info);
         info->file_size = h.size;
         info->block_size = h.B;
-        info->data_shards = h.k;
-        info->parity_shards = h.m;
-        info->bad_data = bd;
-        info->bad_parity = bp;
-        info->repairable = bd <= h.m - bp;
-        if (size_off && bd == 0) info->bad_data = 0;     /* only trailing junk: repair truncates it */
+        info->data_shards = (int)h.N;
+        info->parity_shards = (int)h.P;
+        info->bad_data = (int)bd;
+        info->bad_parity = (int)bp;
+        info->repairable = stripes_ok(&h, flags, &spare);
+        info->spare_parity = (int)spare;
+        info->percent = h.pct;
+        info->stripes = (int)h.S;
     }
-    free(flags); free(h.crc);
+    free(flags); rh_free(&h);
     close(afd); close(sfd);
     return rc;
 }
@@ -347,7 +413,7 @@ static int gf_invert(uint8_t *a, uint8_t *inv, int e)
     return 0;
 }
 
-helc_status helc_repair(const char *archive, helc_options *o, int *fixed)
+static helc_status repair_core(const char *archive, const char *recbase, helc_options *o, int *fixed)
 {
     helc_options local;
     if (!o) { helc_options_init(&local); o = &local; }
@@ -355,14 +421,15 @@ helc_status helc_repair(const char *archive, helc_options *o, int *fixed)
     if (fixed) *fixed = 0;
     rhead h;
     int sfd;
-    helc_status rc = load_head(archive, &h, &sfd, o);
+    helc_status rc = load_head(recbase, &h, &sfd, o);
     if (rc != HELC_OK) return rc;
     int afd = open(archive, O_RDONLY | O_CLOEXEC);
-    if (afd < 0) { close(sfd); free(h.crc); return fail_errno(o, HELC_ERR_IO, "cannot open", archive); }
-    uint8_t *flags = calloc((size_t)(h.k + h.m), 1);
+    if (afd < 0) { close(sfd); rh_free(&h); return fail_errno(o, HELC_ERR_IO, "cannot open", archive); }
+    uint8_t *flags = calloc((size_t)(h.N + h.P), 1);
     uint8_t *A = NULL, *Ai = NULL, *data = NULL, *S = NULL, *R = NULL;
     int *E = NULL, *G = NULL;
-    int bd = 0, bp = 0, tfd = -1;
+    uint64_t bd = 0, bp = 0, nfixed = 0;
+    int tfd = -1;
     char tmp[4300] = "";
     struct stat sb;
     if (!flags) { rc = HELC_ERR_NOMEM; goto out; }
@@ -371,28 +438,14 @@ helc_status helc_repair(const char *archive, helc_options *o, int *fixed)
     if (fstat(afd, &sb) != 0) { rc = HELC_ERR_IO; goto out; }
     int size_off = (uint64_t)sb.st_size != h.size;
     if (bd == 0 && !size_off) goto out;                   /* nothing to do */
-    int e = bd;
-    int good_par = h.m - bp;
-    if (e > good_par) {
-        rc = fail(o, HELC_ERR_CORRUPT, "too much damage: %d damaged blocks, but the record can only rebuild %d", e, good_par);
+    if (!stripes_ok(&h, flags, NULL)) {
+        rc = fail(o, HELC_ERR_CORRUPT, "too much damage: %llu damaged blocks; some part of the file lost more than the record can rebuild", (unsigned long long)bd);
         goto out;
     }
-    E = malloc(sizeof(int) * (size_t)(e + 1));
-    G = malloc(sizeof(int) * (size_t)(e + 1));
-    A = malloc((size_t)(e + 1) * (size_t)(e + 1));
-    Ai = malloc((size_t)(e + 1) * (size_t)(e + 1));
-    data = malloc(STRIP);
-    S = malloc((size_t)(e + 1) * STRIP);
-    R = malloc(STRIP);
+    E = malloc(sizeof(int) * 256); G = malloc(sizeof(int) * 256);
+    A = malloc(256 * 256); Ai = malloc(256 * 256);
+    data = malloc(h.B); R = malloc(h.B); S = malloc((size_t)255 * h.B);
     if (!E || !G || !A || !Ai || !data || !S || !R) { rc = HELC_ERR_NOMEM; goto out; }
-    int ne = 0, ng = 0;
-    for (int j = 0; j < h.k; j++) if (flags[j]) E[ne++] = j;
-    for (int i = 0; i < h.m && ng < e; i++) if (!flags[h.k + i]) G[ng++] = i;
-    if (e > 0) {
-        for (int r = 0; r < e; r++)
-            for (int c = 0; c < e; c++) A[r * e + c] = coef(h.m, G[r], E[c]);
-        if (gf_invert(A, Ai, e) != 0) { rc = fail(o, HELC_ERR_CORRUPT, "internal error: singular matrix"); goto out; }
-    }
 
     /* work on a copy; the original is replaced only after the copy verifies */
     snprintf(tmp, sizeof tmp, "%s.repair-XXXXXX", archive);
@@ -413,36 +466,37 @@ helc_status helc_repair(const char *archive, helc_options *o, int *fixed)
         if (rc != HELC_OK) goto out;
         if (ftruncate(tfd, (off_t)h.size) != 0) { rc = fail_errno(o, HELC_ERR_IO, "write error", tmp); goto out; }
     }
-    uint64_t work = 0, total = (uint64_t)h.B * (uint64_t)h.k;
-    for (uint32_t off = 0; e > 0 && off < h.B && rc == HELC_OK; off += STRIP) {
-        uint32_t len = h.B - off < STRIP ? h.B - off : STRIP;
-        for (int r = 0; r < e; r++) {                    /* S_r = parity strip */
-            memset(S + (size_t)r * STRIP, 0, len);
-            if (pread_full(sfd, S + (size_t)r * STRIP, len, h.headlen + (uint64_t)G[r] * h.B + off) < 0) { rc = HELC_ERR_IO; goto out; }
-        }
-        for (int j = 0; j < h.k; j++) {
-            if (flags[j]) continue;
-            if (read_strip(tfd, &h, j, off, len, data) != 0) { rc = HELC_ERR_IO; goto out; }
-            for (int r = 0; r < e; r++) mul_acc(S + (size_t)r * STRIP, data, coef(h.m, G[r], j), len);
+    for (uint32_t s = 0; s < h.S && rc == HELC_OK; s++) {
+        int k = stripe_k(&h, s), m = (int)(h.pbase[s + 1] - h.pbase[s]), e = 0, ng = 0;
+        for (int j = 0; j < k; j++) if (flags[(uint64_t)s + (uint64_t)j * h.S]) E[e++] = j;
+        if (e == 0) continue;
+        for (int i = 0; i < m && ng < e; i++) if (!flags[h.N + h.pbase[s] + (uint32_t)i]) G[ng++] = i;
+        for (int r = 0; r < e; r++)
+            for (int c = 0; c < e; c++) A[r * e + c] = coef(m, G[r], E[c]);
+        if (gf_invert(A, Ai, e) != 0) { rc = fail(o, HELC_ERR_CORRUPT, "internal error: singular matrix"); goto out; }
+        for (int r = 0; r < e; r++)                       /* S_r = parity block, then remove the good data */
+            if (read_parity(sfd, &h, h.pbase[s] + (uint64_t)G[r], S + (size_t)r * h.B) != 0) { rc = HELC_ERR_IO; goto out; }
+        for (int j = 0; j < k; j++) {
+            if (flags[(uint64_t)s + (uint64_t)j * h.S]) continue;
+            if (read_block(tfd, &h, (uint64_t)s + (uint64_t)j * h.S, data) != 0) { rc = HELC_ERR_IO; goto out; }
+            for (int r = 0; r < e; r++) mul_acc(S + (size_t)r * h.B, data, coef(m, G[r], j), h.B);
         }
         for (int c = 0; c < e; c++) {
-            memset(R, 0, len);
-            for (int r = 0; r < e; r++) mul_acc(R, S + (size_t)r * STRIP, Ai[c * e + r], len);
-            uint64_t pos = (uint64_t)E[c] * h.B + off;
-            if (pos < h.size) {
-                size_t w = len;
-                if (pos + w > h.size) w = (size_t)(h.size - pos);
-                if (pwrite_full(tfd, R, w, pos) != 0) { rc = fail_errno(o, HELC_ERR_IO, "write error", tmp); goto out; }
-            }
+            memset(R, 0, h.B);
+            for (int r = 0; r < e; r++) mul_acc(R, S + (size_t)r * h.B, Ai[c * e + r], h.B);
+            uint64_t blk = (uint64_t)s + (uint64_t)E[c] * h.S, pos = blk * h.B;
+            size_t w = h.B;
+            if (pos + w > h.size) w = (size_t)(h.size - pos);
+            if (pwrite_full(tfd, R, w, pos) != 0) { rc = fail_errno(o, HELC_ERR_IO, "write error", tmp); goto out; }
+            nfixed++;
         }
-        work += (uint64_t)len * (uint64_t)h.k;
-        if (progress(o, work, total, "repair")) { rc = HELC_ERR_CANCELLED; goto out; }
+        if (progress(o, (uint64_t)(s + 1), h.S, "repair")) { rc = HELC_ERR_CANCELLED; goto out; }
     }
     if (fsync(tfd) != 0) { rc = fail_errno(o, HELC_ERR_IO, "write error", tmp); goto out; }
     {
         /* verify the rebuilt copy against the recorded checksums before touching the original */
-        uint8_t *f2 = calloc((size_t)(h.k + h.m), 1);
-        int b2 = 0, p2 = 0;
+        uint8_t *f2 = calloc((size_t)(h.N + h.P), 1);
+        uint64_t b2 = 0, p2 = 0;
         rc = f2 ? scan(tfd, sfd, &h, f2, o, &b2, &p2) : HELC_ERR_NOMEM;
         free(f2);
         if (rc == HELC_OK && b2 != 0) rc = fail(o, HELC_ERR_CORRUPT, "repair failed verification; original left untouched");
@@ -453,12 +507,103 @@ helc_status helc_repair(const char *archive, helc_options *o, int *fixed)
     tfd = -1;
     if (rename(tmp, archive) != 0) { rc = fail_errno(o, HELC_ERR_IO, "cannot replace", archive); goto out; }
     tmp[0] = 0;
-    if (fixed) *fixed = e > 0 ? e : 1;
+    if (fixed) *fixed = nfixed > 0 ? (int)nfixed : 1;
 out:
     if (tfd >= 0) close(tfd);
     if (tmp[0]) unlink(tmp);
     free(E); free(G); free(A); free(Ai); free(data); free(S); free(R);
-    free(flags); free(h.crc);
+    free(flags); rh_free(&h);
     close(afd); close(sfd);
     return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* multi-volume sets: the record describes the joined file                */
+/* ------------------------------------------------------------------ */
+static int vol_split_name(const char *first, char *base, size_t cap, int *width)
+{
+    size_t n = strlen(first), d = 0;
+    while (d < n && first[n - 1 - d] >= '0' && first[n - 1 - d] <= '9') d++;
+    if (d < 3 || d >= n || first[n - 1 - d] != '.' || n - d > cap) return -1;
+    memcpy(base, first, n - d - 1);
+    base[n - d - 1] = 0;
+    *width = (int)d;
+    return 0;
+}
+
+static helc_status vol_join_temp(const char *archive, char *base, size_t bcap, char *joined, size_t jcap, int *width, helc_options *o)
+{
+    char first[4200];
+    if (!vol_first(archive, first, sizeof first)) return fail(o, HELC_ERR_FORMAT, "not a volume set: %s", archive);
+    if (vol_split_name(first, base, bcap, width) != 0) return fail(o, HELC_ERR_FORMAT, "unexpected volume name: %s", first);
+    snprintf(joined, jcap, "%s.vjoin-XXXXXX", base);
+    int fd = mkstemp(joined);
+    if (fd < 0) return fail_errno(o, HELC_ERR_IO, "cannot create a temporary file next to", base);
+    helc_status rc = vol_join_to_fd(first, fd, o);
+    if (rc == HELC_OK && fsync(fd) != 0) rc = fail_errno(o, HELC_ERR_IO, "write error", joined);
+    close(fd);
+    if (rc != HELC_OK) unlink(joined);
+    return rc;
+}
+
+helc_status helc_recovery_check(const char *archive, helc_recovery_info *info, helc_options *o)
+{
+    helc_options local;
+    if (!o) { helc_options_init(&local); o = &local; }
+    if (!helc_is_volume(archive)) return check_core(archive, archive, info, o);
+    char base[4200], joined[4300];
+    int w;
+    helc_status rc = vol_join_temp(archive, base, sizeof base, joined, sizeof joined, &w, o);
+    if (rc != HELC_OK) return rc;
+    rc = check_core(joined, base, info, o);
+    unlink(joined);
+    return rc;
+}
+
+helc_status helc_repair(const char *archive, helc_options *o, int *fixed)
+{
+    helc_options local;
+    if (!o) { helc_options_init(&local); o = &local; }
+    if (!helc_is_volume(archive)) return repair_core(archive, archive, o, fixed);
+
+    char base[4200], joined[4300], first[4200];
+    int w;
+    if (fixed) *fixed = 0;
+    helc_status rc = vol_join_temp(archive, base, sizeof base, joined, sizeof joined, &w, o);
+    if (rc != HELC_OK) return rc;
+    if (!vol_first(archive, first, sizeof first)) { unlink(joined); return HELC_ERR_FORMAT; }
+    struct stat ps;
+    if (stat(first, &ps) != 0) { unlink(joined); return HELC_ERR_IO; }
+    uint64_t part = (uint64_t)ps.st_size;
+    int nfix = 0;
+    rc = repair_core(joined, base, o, &nfix);
+    if (rc != HELC_OK || nfix == 0) { unlink(joined); return rc; }
+
+    /* the joined file is repaired: it replaces the parts (same part size) */
+    if (access(base, F_OK) == 0) {
+        unlink(joined);
+        return fail(o, HELC_ERR_EXISTS, "%s exists: move it aside so the repaired set can be rebuilt", base);
+    }
+    if (rename(joined, base) != 0) { unlink(joined); return fail_errno(o, HELC_ERR_IO, "cannot create", base); }
+    size_t fl = strlen(first);
+    for (int i = 1;; i++) {                                 /* remove the old parts */
+        char pn[4300];
+        snprintf(pn, sizeof pn, "%s", first);
+        char num[32];
+        snprintf(num, sizeof num, "%0*d", w, i);
+        memcpy(pn + fl - (size_t)w, num, strlen(num));
+        if (unlink(pn) != 0) break;
+    }
+    int np = 0;
+    helc_options so;
+    helc_options_init(&so);
+    so.overwrite = 1;
+    rc = helc_split(base, part, &so, &np);
+    if (rc != HELC_OK) {
+        snprintf(o->detail, sizeof o->detail, "repaired data is in %.300s (rebuilding the parts failed: %.150s)", base, so.detail);
+        return rc;
+    }
+    unlink(base);
+    if (fixed) *fixed = nfix;
+    return HELC_OK;
 }

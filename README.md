@@ -28,6 +28,30 @@ documented file format ([docs/FORMAT.md](hel-compress/docs/FORMAT.md)):
 **v2 archives are not compatible with v1** (v1 files had no header, so they cannot be
 identified reliably). v1 encryption was not secure; re-encrypt anything important.
 
+## New in 2.3: tree GUI, edit in place, exclusions, stronger recovery / الجديد في 2.3
+
+| Feature | How |
+|---|---|
+| Old Windows/Arabic zip names (CP1256, CP720, CP437, CP1252, CP1251 ...) are detected automatically | `--charset NAME` to force one; GUI "Name encoding" |
+| Exclusions (gitignore-like syntax) | `--exclude '*.o' --exclude 'node_modules/' --exclude-from FILE --exclude-vcs --gitignore` (works for every writer: hc, tar, zip, 7z, rar, squashfs) |
+| Edit inside an archive | `add --into dir/sub files`, `mv a.zip old new`, `mkdir a.zip dir` |
+| Recovery record v2: blocks are striped, so a damaged *run* of about the redundancy percentage of the file is repairable | `compress --recovery 10`; `repair` also works on split sets (`a.hc.001`) |
+| Automatic repair when `extract`/`test` finds damage and `name.hcr` exists | `--no-auto-repair` to turn off |
+| GUI: folder tree with Up/breadcrumb, icons, sorted folders-first; drag files in to add them (into the current folder), drag rows out to unpack them; "Edit and save back" (opens the file, every save updates the archive); rename/move, new folder, properties, name-encoding choice, exclusion fields | `hel-gui archive` |
+| Other file managers | Dolphin and PCManFM actions are installed; `hel-compress-fm-setup install` adds Nautilus/Caja scripts (Thunar: add the two custom actions printed by the script) |
+| Default application for every archive type | `hel-compress-set-default` (runs from a pacman hook; `--user`, `--restore`) |
+| Check what is installed | `hel-compress doctor` |
+| Independent reader for `.hc` written from the spec only | `tools/hc_reference.py` (+ `tests/reference_test.sh`) |
+
+Fixed: `test` and `extract` used to accept a zip whose data was damaged (libarchive reports a failed checksum as a warning); damaged data now fails with an error.
+
+Known limits / حدود معروفة:
+- `.hc` is still read sequentially (no random access); `-i` / double-click preview of one file in a big solid archive reads through the data. `--no-solid` makes access cheaper.
+- `add`/`rm`/`mv` still rebuild the archive through a temporary tree (the original is replaced atomically). Ownership, hard links and xattrs of the old entries are not preserved. No in-place edit for 7z/rar yet.
+- `.hcr` is a separate file; keep it next to the archive.
+- The `.hc` format was checked against an independent Python reader, but it has not had an outside security review.
+- Drag and drop (in and out) was written but could not be exercised with a real pointer drag in the test environment; the edit-in-place, rename and tree navigation were exercised in a real GTK session.
+
 ## New in 2.2: modify, volumes, recovery / الجديد في 2.2
 
 | Feature | Command |
@@ -42,7 +66,7 @@ identified reliably). v1 encryption was not secure; re-encrypt anything importan
 
 Notes / ملاحظات:
 - `add`/`rm` rebuild the archive next to the original and replace it only after the new one is complete. Ownership, hard links and xattrs are not preserved; single-stream formats (gz, xz, ...) cannot be modified; volume sets must be joined first.
-- A recovery record repairs up to `parity` damaged blocks (the archive is cut into up to 128 blocks; `--recovery 10` is about 10% of them). It is refreshed automatically after `add`/`rm`. For a split set, run `join` first, then `repair` the joined file.
+- A recovery record repairs up to `parity` damaged blocks (see 2.3: striped blocks). It is refreshed automatically after `add`/`rm`. `repair` works on a split set directly.
 - Solid archives (hc, tar.*, 7z) still decompress sequentially: `-i` avoids writing the other files but must read through the data. Use `--no-solid` for faster single-file access.
 - 7z archives are built with the 7z program (multi-threaded) when it is installed; the xz block size defaults to 16 MiB.
 

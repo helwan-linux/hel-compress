@@ -30,6 +30,9 @@ typedef struct {
     dev_t skip_dev[MAX_SKIP];
     ino_t skip_ino[MAX_SKIP];
     int nskip;
+    helc_excl *ex;
+    char **xl;            /* topmost excluded paths, per current input, relative to the input's parent */
+    int nxl;
 } wctx;
 
 static int is_skipped(const wctx *c, dev_t d, ino_t i)
@@ -71,10 +74,20 @@ static int scan_cb(const char *p, const struct stat *sb, int flag, struct FTW *f
     (void)flag;
     return 0;
 }
-static void scan(const char *path, helc_stats *st, uint64_t *bytes)
+static int scan_x(void *u, const char *fs, const char *arc, const struct stat *sb, int excluded)
+{
+    (void)u; (void)fs; (void)arc;
+    if (excluded) return 0;
+    if (S_ISREG(sb->st_mode)) { sc_files++; sc_bytes += (uint64_t)sb->st_size; }
+    else if (S_ISDIR(sb->st_mode)) sc_dirs++;
+    else if (S_ISLNK(sb->st_mode)) sc_links++;
+    return 0;
+}
+static void scan(const char *path, const char *top, helc_excl *ex, helc_stats *st, uint64_t *bytes)
 {
     sc_files = sc_dirs = sc_links = sc_bytes = 0;
-    nftw(path, scan_cb, 32, FTW_PHYS);
+    if (ex) helc_excl_walk(ex, path, top, scan_x, NULL);
+    else nftw(path, scan_cb, 32, FTW_PHYS);
     st->files += sc_files;
     st->dirs += sc_dirs;
     st->symlinks += sc_links;
@@ -244,6 +257,16 @@ static helc_status la_write(const fmt_t *f, const char *const *inputs, const cha
             archive_entry_copy_pathname(entry, np);
             free(np);
             archive_entry_set_hardlink(entry, NULL);
+            if (c->ex && pl > il) {
+                if (helc_excl_match(c->ex, archive_entry_pathname(entry), ft == AE_IFDIR)) {
+                    archive_entry_free(entry); entry = NULL;      /* excluded: not stored, folders not entered */
+                    continue;
+                }
+            }
+            if (c->ex && c->o->gitignore && ft == AE_IFDIR) {
+                char *gi = NULL;
+                if (asprintf(&gi, "%s/.gitignore", p) >= 0) { helc_excl_load(c->ex, gi, archive_entry_pathname(entry)); free(gi); }
+            }
 
             if (ft == AE_IFDIR) {
                 if (archive_read_disk_can_descend(disk)) archive_read_disk_descend(disk);
@@ -336,13 +359,49 @@ static helc_status run_checked(const char *const *argv, const char *cwd, const c
         size_t n = strlen(err);
         while (n && (err[n - 1] == '\n' || err[n - 1] == '\r')) err[--n] = 0;
         char *s = strrchr(err, '\n');
-        snprintf(ll, sizeof ll, "%s", s ? s + 1 : err);
+        snprintf(ll, sizeof ll, "%.500s", s ? s + 1 : err);
         return fail(o, HELC_ERR_IO, "%s failed (exit %d): %s", label, code, ll);
     }
     return HELC_OK;
 }
 
 /* 7z with AES-256 and encrypted names. Input names are added one by one from their own directory. */
+
+/* exclusions for the external programs: the topmost excluded paths of one input,
+ * written relative to its parent folder (the program's working directory) */
+typedef struct { wctx *c; const char *in; size_t il; const char *base; } xcol;
+static int xcol_cb(void *u, const char *fs, const char *arc, const struct stat *st, int excluded)
+{
+    (void)arc; (void)st;
+    xcol *x = u;
+    if (!excluded) return 0;
+    const char *suf = fs + x->il;
+    while (*suf == '/') suf++;
+    char *e = NULL;
+    if (asprintf(&e, "%s/%s", x->base, suf) < 0) return -1;
+    char **nl = realloc(x->c->xl, (size_t)(x->c->nxl + 1) * sizeof *nl);
+    if (!nl) { free(e); return -1; }
+    x->c->xl = nl;
+    nl[x->c->nxl++] = e;
+    return 0;
+}
+static void xl_clear(wctx *c)
+{
+    for (int i = 0; i < c->nxl; i++) free(c->xl[i]);
+    free(c->xl);
+    c->xl = NULL;
+    c->nxl = 0;
+}
+static void xl_collect(wctx *c, const char *input, const char *base, const char *top)
+{
+    xl_clear(c);
+    if (!c->ex) return;
+    size_t il = strlen(input);
+    while (il > 1 && input[il - 1] == '/') il--;
+    xcol x = { c, input, il, base };
+    helc_excl_walk(c->ex, input, top, xcol_cb, &x);
+}
+
 static helc_status tool_7z(const char *const *inputs, const char *const *tops, int n, const char *stage, wctx *c, int encrypted)
 {
     helc_options *o = c->o;
@@ -370,13 +429,21 @@ static helc_status tool_7z(const char *const *inputs, const char *const *tops, i
         char parent[PATH_MAX], base[PATH_MAX];
         split_parent(inputs[i], parent, sizeof parent, base, sizeof base);
         (void)tops;
-        const char *argv[20], *argv2[20];
+        xl_collect(c, inputs[i], base, tops[i]);
+        const char **argv = calloc((size_t)c->nxl + 24, sizeof *argv), **argv2 = calloc((size_t)c->nxl + 24, sizeof *argv2);
+        char **xs = calloc((size_t)c->nxl + 1, sizeof *xs);
+        if (!argv || !argv2 || !xs) { free(argv); free(argv2); free(xs); rc = HELC_ERR_NOMEM; break; }
         int k = 0, k2 = 0;
         argv[k++] = tool; argv[k++] = "a"; argv[k++] = "-t7z"; argv[k++] = "-bd"; argv[k++] = "-bb1"; argv[k++] = "-y";
         if (encrypted) { argv[k++] = "-p"; argv[k++] = "-mhe=on"; }
         for (int q = 0; q < k; q++) argv2[k2++] = argv[q];
         argv[k++] = "-snl";
+        for (int q = 0; q < c->nxl; q++) {
+            if (asprintf(&xs[q], "-x!%s", c->xl[q]) < 0) xs[q] = NULL;
+            else { argv[k++] = xs[q]; }
+        }
         argv[k++] = m0; argv[k++] = mx; argv[k++] = mt; argv[k++] = stage; argv[k++] = "--"; argv[k++] = base; argv[k] = NULL;
+        for (int q = 0; q < c->nxl; q++) if (xs[q]) argv2[k2++] = xs[q];
         argv2[k2++] = m0; argv2[k2++] = mx; argv2[k2++] = mt; argv2[k2++] = stage; argv2[k2++] = "--"; argv2[k2++] = base; argv2[k2] = NULL;
         char err[1024];
         int code;
@@ -386,7 +453,10 @@ static helc_status tool_7z(const char *const *inputs, const char *const *tops, i
         } else if (rc == HELC_OK && code > 1) {
             rc = fail(o, HELC_ERR_IO, "7z failed (exit %d)", code);
         }
+        for (int q = 0; q < c->nxl; q++) free(xs[q]);
+        free(xs); free(argv); free(argv2);
     }
+    xl_clear(c);
     sodium_memzero(pwl, sizeof pwl);
     free(tool);
     return rc;
@@ -405,11 +475,24 @@ static helc_status tool_rar(const char *const *inputs, int n, const char *stage,
     for (int i = 0; i < n && rc == HELC_OK; i++) {
         char parent[PATH_MAX], base[PATH_MAX];
         split_parent(inputs[i], parent, sizeof parent, base, sizeof base);
-        const char *argv_e[] = { tool, "a", "-idc", "-idd", "-idp", "-y", "-ma5", "-r", "-ol", "-hp", ml, stage, "--", base, NULL };
-        const char *argv_p[] = { tool, "a", "-idc", "-idd", "-idp", "-y", "-ma5", "-r", "-ol", ml, stage, "--", base, NULL };
-        rc = run_checked(encrypted ? argv_e : argv_p, parent, encrypted ? pwl : NULL, o, "rar", 1);
+        xl_collect(c, inputs[i], base, base);
+        const char **av = calloc((size_t)c->nxl + 20, sizeof *av);
+        char **xs = calloc((size_t)c->nxl + 1, sizeof *xs);
+        if (!av || !xs) { free(av); free(xs); rc = HELC_ERR_NOMEM; break; }
+        int k = 0;
+        av[k++] = tool; av[k++] = "a"; av[k++] = "-idc"; av[k++] = "-idd"; av[k++] = "-idp"; av[k++] = "-y";
+        av[k++] = "-ma5"; av[k++] = "-r"; av[k++] = "-ol";
+        if (encrypted) av[k++] = "-hp";
+        av[k++] = ml;
+        for (int q = 0; q < c->nxl; q++)
+            if (asprintf(&xs[q], "-x%s", c->xl[q]) >= 0) av[k++] = xs[q];
+        av[k++] = stage; av[k++] = "--"; av[k++] = base; av[k] = NULL;
+        rc = run_checked(av, parent, encrypted ? pwl : NULL, o, "rar", 1);
+        for (int q = 0; q < c->nxl; q++) free(xs[q]);
+        free(xs); free(av);
     }
     if (encrypted) sodium_memzero(pwl, sizeof pwl);
+    xl_clear(c);
     free(tool);
     return rc;
 }
@@ -426,7 +509,23 @@ static helc_status tool_sqfs(const char *const *inputs, int n, const char *stage
     case HELC_ALGO_DEFLATE: comp = "gzip"; break;
     default: break;
     }
-    const char **argv = calloc((size_t)n + 16, sizeof *argv);
+    /* exclusions: absolute paths are unambiguous with several sources */
+    char **xs = NULL;
+    int nxs = 0;
+    for (int i = 0; i < n && c->ex; i++) {
+        char parent[PATH_MAX], base[PATH_MAX], rp[PATH_MAX];
+        split_parent(inputs[i], parent, sizeof parent, base, sizeof base);
+        xl_collect(c, inputs[i], base, base);
+        if (!c->nxl) continue;
+        if (!realpath(parent, rp)) continue;
+        char **nx = realloc(xs, (size_t)(nxs + c->nxl) * sizeof *xs);
+        if (!nx) break;
+        xs = nx;
+        for (int q = 0; q < c->nxl; q++)
+            if (asprintf(&xs[nxs], "%s/%s", rp, c->xl[q]) >= 0) nxs++;
+    }
+    xl_clear(c);
+    const char **argv = calloc((size_t)n + 16 + 2 * (size_t)nxs, sizeof *argv);
     if (!argv) { free(tool); return HELC_ERR_NOMEM; }
     int k = 0;
     argv[k++] = tool;
@@ -434,10 +533,13 @@ static helc_status tool_sqfs(const char *const *inputs, int n, const char *stage
     argv[k++] = stage;
     argv[k++] = "-noappend"; argv[k++] = "-no-progress"; argv[k++] = "-quiet";
     argv[k++] = "-keep-as-directory";
+    for (int q = 0; q < nxs; q++) { argv[k++] = "-e"; argv[k++] = xs[q]; }
     if (o->algo == HELC_ALGO_STORE) { argv[k++] = "-noI"; argv[k++] = "-noD"; argv[k++] = "-noF"; argv[k++] = "-noX"; }
     else { argv[k++] = "-comp"; argv[k++] = comp; }
     argv[k] = NULL;
     helc_status rc = run_checked(argv, NULL, NULL, o, "mksquashfs", 0);
+    for (int q = 0; q < nxs; q++) free(xs[q]);
+    free(xs);
     free(argv);
     free(tool);
     return rc;
@@ -537,6 +639,8 @@ helc_status writer_create(const fmt_t *f, const char *const *inputs, int n, cons
     memset(&c, 0, sizeof c);
     c.o = o;
     c.st = st;
+    c.ex = helc_excl_from_options(o);
+    if (!c.ex && (o->n_exclude || o->n_exclude_from || o->exclude_vcs || o->gitignore)) { rc = o->detail[0] ? HELC_ERR_IO : HELC_ERR_NOMEM; goto done; }
 
     for (int i = 0; i < n && rc == HELC_OK; i++) {
         struct stat sb;
@@ -575,7 +679,7 @@ helc_status writer_create(const fmt_t *f, const char *const *inputs, int n, cons
         if (asprintf(&s1, "%s/a.tmp", base) < 0 || asprintf(&s2, "%s/b.tmp", base) < 0) { rc = HELC_ERR_NOMEM; goto cleanup; }
     }
 
-    for (int i = 0; i < n; i++) scan(inputs[i], st, &c.total);
+    for (int i = 0; i < n; i++) scan(inputs[i], tops[i], c.ex, st, &c.total);
     st->raw_bytes = 0;                      /* LA writer recounts as it reads */
     uint64_t pre_files = st->files, pre_dirs = st->dirs, pre_links = st->symlinks, pre_bytes = c.total;
 
@@ -645,6 +749,7 @@ cleanup:
     unlink(s2);
     rmdir(dir);
 done:
+    helc_excl_free(c.ex);
     free(dir); free(s1); free(s2);
     for (int i = 0; i < n; i++) free(tops[i]);
     free(tops);

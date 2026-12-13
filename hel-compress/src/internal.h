@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* ------------------------------------------------------------------ */
@@ -62,8 +63,31 @@ int  helc_default_threads(void);
 int  helc_codeset_is_utf8(void);
 void helc_utf8_locale(void);
 uint64_t helc_now_ms(void);
+/* legacy name encodings (charset.c) */
+typedef struct { char cs[16]; } namedec_t;
+extern const char *const helc_charsets[];
+int helc_valid_utf8(const char *s);
+/* returns raw (when already UTF-8) or out filled with the UTF-8 decoding */
+const char *helc_decode_name(namedec_t *nd, const char *raw, const char *forced, char *out, size_t cap);
 /* 1 if o->only is empty or the archive path is selected by it */
 int  helc_only_match(const helc_options *o, const char *path);
+
+/* exclude patterns (exclude.c) */
+typedef struct helc_excl helc_excl;
+typedef int (*helc_walk_cb)(void *u, const char *fs, const char *arc, const struct stat *st, int excluded);
+helc_excl *helc_excl_new(void);
+void   helc_excl_free(helc_excl *x);
+int    helc_excl_add(helc_excl *x, const char *line, const char *base);
+int    helc_excl_load(helc_excl *x, const char *file, const char *base);
+void   helc_excl_add_vcs(helc_excl *x);
+void   helc_excl_set_gitignore(helc_excl *x, int on);
+int    helc_excl_empty(const helc_excl *x);
+size_t helc_excl_mark(const helc_excl *x);
+void   helc_excl_pop(helc_excl *x, size_t mark);
+int    helc_excl_match(const helc_excl *x, const char *arc, int is_dir);
+int    helc_excl_walk(helc_excl *x, const char *fs, const char *arc, helc_walk_cb cb, void *u);
+/* build from options; NULL when nothing is excluded; sets *err on a bad file */
+helc_excl *helc_excl_from_options(helc_options *o);
 /* volumes: if path is "x.NNN" of a set with x.001, store "x.001" in out and return 1 */
 int  vol_first(const char *path, char *out, size_t cap);
 helc_status vol_join_to_fd(const char *first, int fd, helc_options *o);

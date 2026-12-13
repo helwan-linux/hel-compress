@@ -34,6 +34,7 @@
  X(T_SUM_PROTECT, "recovery record written: %s (%d data blocks, %d parity blocks, up to %d damaged blocks repairable)", "تم كتابة سجل الاسترداد: %s (%d كتلة بيانات، %d كتلة تكافؤ، يصلح حتى %d كتلة تالفة)") \
  X(T_RS_INTACT, "%s is intact - nothing to repair", "%s سليم - مفيش حاجة تتصلح") \
  X(T_RS_FIXED, "repaired %d damaged block(s) in %s", "تم إصلاح %d كتلة تالفة في %s") \
+ X(T_RS_AUTO, "damage found - trying to repair from the recovery record...", "اكتشفت تلف - بحاول أصلحه من سجل الاسترداد...") \
  X(T_RS_HINT, "a recovery record exists: try  hel-compress repair %s", "فيه سجل استرداد: جرّب  hel-compress repair %s") \
  X(T_RS_DAMAGE, "damaged blocks: %d data, %d parity (record can rebuild %d)", "كتل تالفة: %d بيانات، %d تكافؤ (السجل يقدر يصلح %d)") \
  X(T_NEED_SIZE, "give a part size, e.g. 100M", "حدد حجم الجزء، مثل 100M") \
@@ -67,6 +68,9 @@
 "  hel-compress test     [options] <archive>\n" \
 "  hel-compress add      [options] <archive> <file|dir>...   (add / replace entries)\n" \
 "  hel-compress rm       [options] <archive> <path|glob>...  (remove entries)\n" \
+"  hel-compress doctor                                       (installed helper programs, available formats)\n" \
+"  hel-compress mv       [options] <archive> <from> <to>     (rename / move inside the archive)\n" \
+"  hel-compress mkdir    [options] <archive> <folder>...     (new folders in the archive)\n" \
 "  hel-compress split    <file> <size>                       (file -> file.001, file.002 ...)\n" \
 "  hel-compress join     <file.001> [-o file]                (parts -> one file)\n" \
 "  hel-compress protect  <archive> [--recovery PCT]          (write archive.hcr, default 10%%)\n" \
@@ -88,6 +92,13 @@
 "      --split SIZE      cut the finished archive into parts of SIZE (name.001, .002 ...)\n" \
 "      --recovery PCT    also write name.hcr: Reed-Solomon repair data (PCT%% of the size)\n" \
 "  -i, --only PATTERN    extract/list only matching paths (repeatable; glob or folder)\n" \
+"      --charset NAME    encoding of names in old archives (default: guess; e.g. CP1256, CP720, CP437)\n" \
+"      --no-auto-repair  do not repair from name.hcr automatically when extract/test finds damage\n" \
+"      --into DIR        (add) put the new items inside DIR of the archive\n" \
+"      --exclude PATTERN leave out matching files/folders (repeatable; gitignore-like: '*.o', 'node_modules/', '/build', '!keep.o')\n" \
+"      --exclude-from F  read exclude patterns from file F (one per line)\n" \
+"      --exclude-vcs     leave out .git .svn .hg .bzr CVS\n" \
+"      --gitignore       also honour the .gitignore files found inside the folders\n" \
 "  -e, --encrypt         encrypt with a password (hc: Argon2id + XChaCha20-Poly1305,\n" \
 "                        zip/7z/rar: AES-256, other formats: wrapped as .hce)\n" \
 "      --encryption NAME aes256 | aes128 | zipcrypt | seal | gpg (see 'formats')\n" \
@@ -116,6 +127,9 @@
 "  hel-compress test     [خيارات] <أرشيف>\n" \
 "  hel-compress add      [خيارات] <أرشيف> <ملف|مجلد>...   (إضافة / استبدال)\n" \
 "  hel-compress rm       [خيارات] <أرشيف> <مسار|نمط>...   (حذف عناصر)\n" \
+"  hel-compress doctor                                       (البرامج المساعدة المثبتة والصيغ المتاحة)\n" \
+"  hel-compress mv       [خيارات] <أرشيف> <من> <إلى>       (إعادة تسمية / نقل داخل الأرشيف)\n" \
+"  hel-compress mkdir    [خيارات] <أرشيف> <مجلد>...        (مجلدات جديدة داخل الأرشيف)\n" \
 "  hel-compress split    <ملف> <حجم>                       (ملف ← ملف.001 ملف.002 ...)\n" \
 "  hel-compress join     <ملف.001> [-o ملف]                (الأجزاء ← ملف واحد)\n" \
 "  hel-compress protect  <أرشيف> [--recovery نسبة]         (يكتب archive.hcr، الافتراضي 10%%)\n" \
@@ -137,6 +151,13 @@
 "      --split SIZE      تقسيم الأرشيف الناتج لأجزاء بحجم SIZE (name.001 و.002 ...)\n" \
 "      --recovery PCT    كتابة name.hcr كمان: بيانات إصلاح Reed-Solomon (PCT%% من الحجم)\n" \
 "  -i, --only PATTERN    استخراج/عرض المسارات المطابقة فقط (ممكن تتكرر؛ نمط أو مجلد)\n" \
+"      --charset NAME    ترميز الأسماء في الأرشيفات القديمة (الافتراضي: تخمين؛ مثل CP1256 أو CP720 أو CP437)\n" \
+"      --no-auto-repair  عدم الإصلاح التلقائي من name.hcr عند اكتشاف تلف في الاستخراج/الفحص\n" \
+"      --into DIR        (add) وضع العناصر الجديدة داخل المجلد DIR في الأرشيف\n" \
+"      --exclude PATTERN استبعاد الملفات/المجلدات المطابقة (يتكرر؛ بصيغة gitignore: '*.o' أو 'node_modules/')\n" \
+"      --exclude-from F  قراءة أنماط الاستبعاد من الملف F (نمط في كل سطر)\n" \
+"      --exclude-vcs     استبعاد .git و .svn و .hg و .bzr و CVS\n" \
+"      --gitignore       احترام ملفات .gitignore الموجودة داخل المجلدات\n" \
 "  -e, --encrypt         تشفير بكلمة مرور (hc: Argon2id + XChaCha20-Poly1305،\n" \
 "                        zip/7z/rar: AES-256، باقي الصيغ: تغليف .hce)\n" \
 "      --encryption NAME aes256 | aes128 | zipcrypt | seal | gpg (شوف 'formats')\n" \
@@ -209,7 +230,35 @@
  X(T_G_BAD_SIZE, "Volume size is not valid (examples: 100M, 4G).", "حجم الجزء غير صالح (أمثلة: 100M أو 4G).") \
  X(T_G_UPDATED, "Archive updated.", "تم تحديث الأرشيف.") \
  X(T_G_PROTECTED, "Recovery record created.", "تم إنشاء سجل الاسترداد.") \
- X(T_G_FILTER_ARCHIVES, "Archives", "الأرشيفات")
+ X(T_G_UP, "Up", "للأعلى") \
+X(T_G_ROOT, "Archive root", "جذر الأرشيف") \
+X(T_G_NEW_FOLDER, "New folder in archive…", "مجلد جديد في الأرشيف…") \
+X(T_G_RENAME, "Rename / move…", "إعادة تسمية / نقل…") \
+X(T_G_EDIT, "Edit and save back", "تعديل وحفظ تلقائي") \
+X(T_G_PROPS, "Properties", "خصائص") \
+X(T_G_NAME_ENC, "Name encoding", "ترميز الأسماء") \
+X(T_G_AUTO, "auto", "تلقائي") \
+X(T_G_ADV, "Exclusions", "الاستثناءات") \
+X(T_G_EXCLUDE, "Exclude (patterns, comma separated)", "استبعاد (أنماط مفصولة بفواصل)") \
+X(T_G_EXCL_VCS, "Skip .git / .svn / .hg", "تخطي .git و .svn و .hg") \
+X(T_G_GITIGNORE, "Follow .gitignore files", "اتباع ملفات .gitignore") \
+X(T_G_ADD_HERE, "Add %d item(s) to \"%s\" in the archive?", "إضافة %d عنصر إلى \"%s\" داخل الأرشيف؟") \
+X(T_G_OPEN_IT, "Open it", "افتحه") \
+X(T_G_ADD_IT, "Add to archive", "أضفه للأرشيف") \
+X(T_G_NAME_PROMPT, "Name", "الاسم") \
+X(T_G_EDITING, "Editing %s - changes are saved back into the archive automatically.", "تعديل %s - التغييرات بتتحفظ في الأرشيف تلقائيًا.") \
+X(T_G_ONE_FILE, "Select one file first.", "حدد ملفًا واحدًا أولًا.") \
+X(T_G_ONE_ITEM, "Select one item first.", "حدد عنصرًا واحدًا أولًا.") \
+X(T_G_P_FORMAT, "Format", "الصيغة") \
+X(T_G_P_ENC, "Encrypted", "مشفّر") \
+X(T_G_P_ENTRIES, "Entries", "العناصر") \
+X(T_G_P_SIZE, "Original size", "الحجم الأصلي") \
+X(T_G_P_ARC, "Archive size", "حجم الأرشيف") \
+X(T_G_P_RATIO, "Saved", "التوفير") \
+X(T_G_P_REC, "Recovery record", "سجل الاسترداد") \
+X(T_G_YES, "yes", "نعم") \
+X(T_G_NO, "no", "لا") \
+X(T_G_FILTER_ARCHIVES, "Archives", "الأرشيفات")
 
 typedef enum {
 #define X(id, en, ar) id,
